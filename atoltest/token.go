@@ -22,17 +22,49 @@ import (
 // Tokens produced by MintToken pass through the SDK's real TokenValidator.
 // Safe for concurrent use.
 type TokenFactory struct {
+	tokenSigningKey
+	machine *tokenSigningKey
+	server  *httptest.Server
+	issuer  string // the server URL, used as iss claim
+}
+
+type tokenSigningKey struct {
 	privateKey *rsa.PrivateKey
 	kid        string
-	server     *httptest.Server
-	issuer     string // the server URL, used as iss claim
 }
 
 // NewTokenFactory generates an RS256 key pair and starts a JWKS server.
 // Cleanup is automatic via t.Cleanup.
 func NewTokenFactory(t testing.TB) *TokenFactory {
 	t.Helper()
+	return newTokenFactory(t, nil)
+}
 
+// NewMachineTokenFactory serves separate ordinary and machine signing keys
+// under the same test issuer.
+func NewMachineTokenFactory(t testing.TB) *TokenFactory {
+	t.Helper()
+	machine := newTokenSigningKey(t)
+	return newTokenFactory(t, &machine)
+}
+
+func newTokenFactory(t testing.TB, machine *tokenSigningKey) *TokenFactory {
+	t.Helper()
+	f := &TokenFactory{tokenSigningKey: newTokenSigningKey(t), machine: machine}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /.well-known/jwks.json", f.tokenSigningKey.serveJWKS)
+	if machine != nil {
+		mux.HandleFunc("GET "+machineJWKSPath, machine.serveJWKS)
+	}
+	f.server = httptest.NewServer(mux)
+	f.issuer = f.server.URL
+
+	t.Cleanup(f.Close)
+	return f
+}
+
+func newTokenSigningKey(t testing.TB) tokenSigningKey {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatalf("atoltest: generate RSA key: %v", err)
@@ -46,20 +78,11 @@ func NewTokenFactory(t testing.TB) *TokenFactory {
 	hash := sha256.Sum256(pubDER)
 	kid := "test-" + hex.EncodeToString(hash[:8])
 
-	f := &TokenFactory{
+	return tokenSigningKey{
 		privateKey: key,
 		kid:        kid,
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /.well-known/jwks.json", f.handleJWKS)
-	srv := httptest.NewServer(mux)
-
-	f.server = srv
-	f.issuer = srv.URL
-
-	t.Cleanup(f.Close)
-	return f
 }
 
 // Close shuts down the internal JWKS server.
@@ -72,6 +95,17 @@ func (f *TokenFactory) Close() {
 // JWKSUrl returns the JWKS endpoint URL for SDK configuration.
 func (f *TokenFactory) JWKSUrl() string {
 	return f.server.URL + "/.well-known/jwks.json"
+}
+
+const machineJWKSPath = "/.well-known/machine-jwks.json"
+
+// MachineJWKSUrl returns the machine JWKS URL, or an empty string for an
+// ordinary-only factory.
+func (f *TokenFactory) MachineJWKSUrl() string {
+	if f.machine == nil {
+		return ""
+	}
+	return f.server.URL + machineJWKSPath
 }
 
 // Issuer returns the token issuer URL (the test server's address).
@@ -88,16 +122,38 @@ func (f *TokenFactory) MintToken(opts ...TokenOption) string {
 		authMethod: "password",
 		expiry:     1 * time.Hour,
 	}
+	return f.tokenSigningKey.mint(f.issuer, cfg, opts)
+}
+
+// MintMachineToken issues a machine access token with a four-minute lifetime
+// and the supplied DPoP thumbprint. Use NewMachineTokenFactory before minting.
+func (f *TokenFactory) MintMachineToken(clientID, orgID, audience, jkt string, opts ...TokenOption) string {
+	if f.machine == nil {
+		panic("atoltest: machine mint requires NewMachineTokenFactory")
+	}
+	cfg := tokenConfig{
+		subject:    "machine:" + clientID,
+		clientID:   clientID,
+		orgID:      orgID,
+		audience:   audience,
+		jkt:        jkt,
+		typ:        "at+jwt",
+		authMethod: "machine",
+		expiry:     4 * time.Minute,
+	}
+	return f.machine.mint(f.issuer, cfg, opts)
+}
+
+func (k tokenSigningKey) mint(issuer string, cfg tokenConfig, opts []TokenOption) string {
 	for _, o := range opts {
 		o(&cfg)
 	}
-
-	signerOpts := (&jose.SignerOptions{}).WithHeader(jose.HeaderKey("kid"), f.kid)
+	signerOpts := (&jose.SignerOptions{}).WithHeader(jose.HeaderKey("kid"), k.kid)
 	if cfg.typ != "" {
 		signerOpts = signerOpts.WithType(jose.ContentType(cfg.typ))
 	}
 	signer, err := jose.NewSigner(
-		jose.SigningKey{Algorithm: jose.RS256, Key: f.privateKey},
+		jose.SigningKey{Algorithm: jose.RS256, Key: k.privateKey},
 		signerOpts,
 	)
 	if err != nil {
@@ -115,7 +171,7 @@ func (f *TokenFactory) MintToken(opts ...TokenOption) string {
 	}
 
 	standard := gojosejwt.Claims{
-		Issuer:   f.issuer,
+		Issuer:   issuer,
 		Subject:  cfg.subject,
 		IssuedAt: gojosejwt.NewNumericDate(now),
 		Expiry:   gojosejwt.NewNumericDate(now.Add(cfg.expiry)),
@@ -126,6 +182,7 @@ func (f *TokenFactory) MintToken(opts ...TokenOption) string {
 	}
 
 	custom := atolClaims{
+		ClientID:       cfg.clientID,
 		OrgID:          cfg.orgID,
 		Plan:           cfg.plan,
 		Roles:          cfg.roles,
@@ -152,10 +209,10 @@ func (f *TokenFactory) MintToken(opts ...TokenOption) string {
 	return tok
 }
 
-func (f *TokenFactory) handleJWKS(w http.ResponseWriter, _ *http.Request) {
+func (k tokenSigningKey) serveJWKS(w http.ResponseWriter, _ *http.Request) {
 	jwk := jose.JSONWebKey{
-		Key:       &f.privateKey.PublicKey,
-		KeyID:     f.kid,
+		Key:       &k.privateKey.PublicKey,
+		KeyID:     k.kid,
 		Algorithm: string(jose.RS256),
 		Use:       "sig",
 	}
@@ -169,6 +226,7 @@ func (f *TokenFactory) handleJWKS(w http.ResponseWriter, _ *http.Request) {
 type TokenOption func(*tokenConfig)
 
 type tokenConfig struct {
+	clientID       string
 	subject        string
 	email          string
 	orgID          string
@@ -192,6 +250,7 @@ type tokenConfig struct {
 // atolClaims mirrors identity.AtolClaims for JWT generation.
 // We duplicate the struct to avoid an import cycle.
 type atolClaims struct {
+	ClientID       string    `json:"client_id,omitempty"`
 	OrgID          string    `json:"atol:org_id,omitempty"`
 	Plan           string    `json:"atol:plan,omitempty"`
 	Roles          []string  `json:"atol:roles,omitempty"`

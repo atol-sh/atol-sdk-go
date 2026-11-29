@@ -180,6 +180,9 @@ func (v *SessionValidator) FreshAndNotRevoked(sessionID string) bool {
 // Test-user tokens require a fresh CRL even when ordinary tokens are allowed
 // without a configured session validator.
 func (a *Atol) CheckTokenSession(claims *atolidentity.AtolClaims, sessionID string) error {
+	if claims != nil && claims.Machine {
+		return ErrTokenSessionRejected
+	}
 	testToken := claims != nil && (claims.TestUser || claims.AuthMethod == "test")
 	if testToken {
 		if a.sessionValidator == nil || !a.sessionValidator.FreshAndNotRevoked(sessionID) {

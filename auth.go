@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
@@ -31,6 +32,9 @@ var ErrTestTokenRejected = errors.New("test-user token rejected")
 // TokenValidator validates Atol-issued JWTs and extracts claims.
 type TokenValidator struct {
 	jwks            *atolidentity.JWKSFetcher
+	jwksURL         string
+	machineJWKS     *atolidentity.JWKSFetcher
+	machineAudience string
 	issuer          string
 	audience        string // optional: when set, JWT aud must contain this value
 	expectedOrgID   string // optional tenant pin for test-user tokens
@@ -59,7 +63,7 @@ func WithAllowTestTokens() ValidatorOption {
 	}
 }
 
-// WithExpectedOrgID binds accepted test-user tokens to one canonical tenant.
+// WithExpectedOrgID binds accepted test-user and machine tokens to one canonical tenant.
 // Atol.New supplies Config.StoreID; direct validators must provide this option.
 func WithExpectedOrgID(orgID string) ValidatorOption {
 	return func(v *TokenValidator) {
@@ -73,6 +77,7 @@ func WithExpectedOrgID(orgID string) ValidatorOption {
 func NewTokenValidator(jwksURL, issuer, audience string, opts ...ValidatorOption) *TokenValidator {
 	v := &TokenValidator{
 		jwks:     atolidentity.NewJWKSFetcher(jwksURL),
+		jwksURL:  jwksURL,
 		issuer:   issuer,
 		audience: audience,
 	}
@@ -82,7 +87,10 @@ func NewTokenValidator(jwksURL, issuer, audience string, opts ...ValidatorOption
 	return v
 }
 
-// ValidateToken parses and validates a JWT, returning the principal, identity, claims, and session ID (jti).
+// ValidateToken verifies a JWT. For a user token it returns user, identity,
+// claims and session ID. For a machine token it returns machine claims only,
+// with the JWT ID in AtolClaims.TokenID and an empty session ID. Machine JWT
+// validation alone does not authenticate or authorize a resource request.
 func (v *TokenValidator) ValidateToken(ctx context.Context, rawToken string) (*Principal, *Identity, *atolidentity.AtolClaims, string, error) {
 	tok, err := gojosejwt.ParseSigned(rawToken, []jose.SignatureAlgorithm{jose.RS256})
 	if err != nil {
@@ -90,15 +98,31 @@ func (v *TokenValidator) ValidateToken(ctx context.Context, rawToken string) (*P
 	}
 
 	// Get the key ID from the token header.
-	if len(tok.Headers) == 0 {
-		return nil, nil, nil, "", fmt.Errorf("token has no headers")
+	if len(tok.Headers) != 1 {
+		return nil, nil, nil, "", fmt.Errorf("token must have exactly one signature")
 	}
 	hdr := tok.Headers[0]
 	kid := hdr.KeyID
+	typ, _ := hdr.ExtraHeaders[jose.HeaderType].(string)
+
+	// An unsigned marker selects a single verification keyset. Any reserved
+	// machine marker commits the token to the machine path, including failures.
+	var markers struct {
+		Subject    string `json:"sub"`
+		ClientID   string `json:"client_id"`
+		AuthMethod string `json:"atol:auth_method"`
+	}
+	if err := tok.UnsafeClaimsWithoutVerification(&markers); err != nil {
+		return nil, nil, nil, "", fmt.Errorf("parse token markers: %w", err)
+	}
+	if markers.AuthMethod == "machine" || strings.HasPrefix(markers.Subject, "machine:") ||
+		strings.HasPrefix(markers.ClientID, machineKeyIDPrefix) {
+		machine, err := v.validateMachineToken(ctx, tok, kid, typ)
+		return nil, nil, machine, "", err
+	}
 
 	// Enforce the access-token header typ when configured (RFC 9068 at+jwt).
 	if v.requiredType != "" {
-		typ, _ := hdr.ExtraHeaders[jose.HeaderType].(string)
 		if typ != v.requiredType {
 			return nil, nil, nil, "", fmt.Errorf("%w: got %q, want %q", ErrTokenTypeMismatch, typ, v.requiredType)
 		}

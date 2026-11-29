@@ -8,7 +8,10 @@ import "context"
 
 type contextKey string
 
-const deviceContextKey contextKey = "atol_device"
+const (
+	deviceContextKey    contextKey = "atol_device"
+	deviceSuppressedKey contextKey = "atol_device_suppressed"
+)
 
 // DeviceContext holds the device intelligence results for the current request.
 // The fields are populated by the client SDK's identification flow and
@@ -44,14 +47,32 @@ type SmartSignals struct {
 	AnomalyScore float64
 }
 
-// ContextWithDevice stores a DeviceContext in the request context.
+// ContextWithDevice stores a DeviceContext in the request context when device
+// context is enabled for the request.
 func ContextWithDevice(ctx context.Context, d *DeviceContext) context.Context {
+	if deviceSuppressed(ctx) {
+		return ctx
+	}
 	return context.WithValue(ctx, deviceContextKey, d)
+}
+
+// ContextWithoutDevice suppresses device data for this context and its
+// descendants, including data from an upstream middleware.
+func ContextWithoutDevice(ctx context.Context) context.Context {
+	return context.WithValue(ctx, deviceSuppressedKey, true)
 }
 
 // DeviceFromContext extracts the DeviceContext from the request context.
 // Returns nil if no device context is present.
 func DeviceFromContext(ctx context.Context) *DeviceContext {
+	if deviceSuppressed(ctx) {
+		return nil
+	}
 	d, _ := ctx.Value(deviceContextKey).(*DeviceContext)
 	return d
+}
+
+func deviceSuppressed(ctx context.Context) bool {
+	suppressed, _ := ctx.Value(deviceSuppressedKey).(bool)
+	return suppressed
 }

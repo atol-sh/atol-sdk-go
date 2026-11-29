@@ -21,6 +21,10 @@ import (
 //  4. Sets the principal, identity, and claims in context.
 //  5. Populates ClientIP from the direct peer address.
 func HTTPMiddleware(engine *sdk.Atol) func(http.Handler) http.Handler {
+	return httpMiddleware(engine, nil, false)
+}
+
+func httpMiddleware(engine *sdk.Atol, routes map[MachineRoute]MachinePolicy, rpcBridge bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			scheme, token := extractAuthToken(r)
@@ -51,6 +55,10 @@ func HTTPMiddleware(engine *sdk.Atol) func(http.Handler) http.Handler {
 			principal, identity, claims, sessionID, err := v.ValidateToken(r.Context(), token)
 			if err != nil {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			if claims.Machine {
+				admitMachineHTTP(w, r, next, engine, scheme, token, claims, routes, rpcBridge)
 				return
 			}
 
@@ -98,7 +106,7 @@ func HTTPMiddleware(engine *sdk.Atol) func(http.Handler) http.Handler {
 
 			principal.ClientIP = clientIP
 
-			ctx := markHTTPAuth(r.Context(), engine, token, clientIP, dpopOK)
+			ctx := markHTTPAuth(r.Context(), engine, token, httpAuthContext{clientIP: clientIP, dpopVerified: dpopOK})
 			ctx = sdk.ContextWithUser(ctx, principal)
 			ctx = sdk.ContextWithClaims(ctx, claims)
 			if identity != nil {

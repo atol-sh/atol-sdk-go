@@ -10,22 +10,23 @@ import (
 type httpAuthContextKey struct{}
 
 type httpAuthContext struct {
-	engine       *sdk.Atol
-	tokenHash    [sha256.Size]byte
-	clientIP     string
-	dpopVerified bool
+	engine           *sdk.Atol
+	tokenHash        [sha256.Size]byte
+	clientIP         string
+	dpopVerified     bool
+	machineProcedure string
 }
 
-func markHTTPAuth(ctx context.Context, engine *sdk.Atol, token, clientIP string, dpopVerified bool) context.Context {
-	return context.WithValue(ctx, httpAuthContextKey{}, httpAuthContext{
-		engine: engine, tokenHash: sha256.Sum256([]byte(token)), clientIP: clientIP, dpopVerified: dpopVerified,
-	})
+func markHTTPAuth(ctx context.Context, engine *sdk.Atol, token string, marker httpAuthContext) context.Context {
+	marker.engine = engine
+	marker.tokenHash = sha256.Sum256([]byte(token))
+	return context.WithValue(ctx, httpAuthContextKey{}, marker)
 }
 
-func verifiedHTTPAuth(ctx context.Context, engine *sdk.Atol, token string) (string, bool) {
+func verifiedHTTPAuth(ctx context.Context, engine *sdk.Atol, token string) httpAuthContext {
 	marker, ok := ctx.Value(httpAuthContextKey{}).(httpAuthContext)
 	if !ok || marker.engine != engine || marker.tokenHash != sha256.Sum256([]byte(token)) {
-		return "", false
+		return httpAuthContext{}
 	}
-	return marker.clientIP, marker.dpopVerified
+	return marker
 }

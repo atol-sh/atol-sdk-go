@@ -17,6 +17,7 @@ import (
 type JWKSFetcher struct {
 	mu        sync.RWMutex
 	jwksURL   string
+	pinned    bool
 	keys      *jose.JSONWebKeySet
 	fetchedAt time.Time
 	ttl       time.Duration
@@ -37,6 +38,13 @@ func NewJWKSFetcher(jwksURL string) *JWKSFetcher {
 		ttl:              5 * time.Minute,
 		minForceInterval: time.Second,
 	}
+}
+
+// NewPinnedJWKSFetcher creates a cache for a JWKS URL that cannot redirect.
+func NewPinnedJWKSFetcher(jwksURL string) *JWKSFetcher {
+	f := NewJWKSFetcher(jwksURL)
+	f.pinned = true
+	return f
 }
 
 // GetKeys returns the current JWKS, fetching from the remote URL if needed.
@@ -127,6 +135,11 @@ func (f *JWKSFetcher) fetchLocked(ctx context.Context) (*jose.JSONWebKeySet, err
 	}
 
 	client := &http.Client{Timeout: 10 * time.Second}
+	if f.pinned {
+		client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("fetching JWKS from %s: %w", f.jwksURL, err)
@@ -134,12 +147,19 @@ func (f *JWKSFetcher) fetchLocked(ctx context.Context) (*jose.JSONWebKeySet, err
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		if f.pinned {
+			return nil, fmt.Errorf("pinned JWKS endpoint returned status %d", resp.StatusCode)
+		}
 		body, _ := io.ReadAll(resp.Body)
 		return nil, fmt.Errorf("JWKS endpoint %s returned status %d: %s", f.jwksURL, resp.StatusCode, body)
 	}
 
+	var body io.Reader = resp.Body
+	if f.pinned {
+		body = io.LimitReader(body, 64<<10)
+	}
 	var keySet jose.JSONWebKeySet
-	if err := json.NewDecoder(resp.Body).Decode(&keySet); err != nil {
+	if err := json.NewDecoder(body).Decode(&keySet); err != nil {
 		return nil, fmt.Errorf("decoding JWKS response from %s: %w", f.jwksURL, err)
 	}
 

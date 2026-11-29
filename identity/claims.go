@@ -5,6 +5,16 @@ package identity
 // AtolClaims contains custom claims embedded in Atol-issued JWTs.
 // These claims are included in both ID tokens and access tokens.
 type AtolClaims struct {
+	// ClientID identifies the OAuth client. Machine clients use an atol_mkid_ ID.
+	ClientID string `json:"client_id,omitempty"`
+
+	// Machine marks a verified machine access token. It is set by the validator,
+	// never deserialized as a claim.
+	Machine bool `json:"-"`
+
+	// TokenID is the verified JWT ID for a machine token. It is not a session ID.
+	TokenID string `json:"-"`
+
 	// OrgID is the tenant/organization the user belongs to.
 	OrgID string `json:"atol:org_id,omitempty"`
 

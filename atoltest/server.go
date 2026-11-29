@@ -24,7 +24,7 @@ func NewMockOIDCServer(t testing.TB) *MockOIDCServer {
 	s := &MockOIDCServer{factory: f}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /.well-known/jwks.json", f.handleJWKS)
+	mux.HandleFunc("GET /.well-known/jwks.json", f.serveJWKS)
 	mux.HandleFunc("GET /.well-known/openid-configuration", s.handleDiscovery)
 	mux.HandleFunc("POST /oauth/token", s.handleToken)
 	mux.HandleFunc("GET /health", s.handleHealth)

@@ -17,9 +17,13 @@ import (
 // and claims in context. Full DPoP proof validation requires the HTTP
 // middleware to run upstream (see ConnectInterceptor for details).
 func GRPCUnaryInterceptor(engine *sdk.Atol) grpc.UnaryServerInterceptor {
-	return func(ctx context.Context, req interface{}, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
+	return func(ctx context.Context, req interface{}, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (interface{}, error) {
+		procedure := ""
+		if info != nil {
+			procedure = info.FullMethod
+		}
 		var err error
-		ctx, err = authenticateGRPC(ctx, engine, false)
+		ctx, err = authenticateGRPC(ctx, engine, false, procedure)
 		if err != nil {
 			return nil, err
 		}
@@ -31,7 +35,7 @@ func GRPCUnaryInterceptor(engine *sdk.Atol) grpc.UnaryServerInterceptor {
 // Register it alongside GRPCUnaryInterceptor to cover both RPC shapes.
 func GRPCStreamInterceptor(engine *sdk.Atol) grpc.StreamServerInterceptor {
 	return func(srv any, stream grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
-		ctx, err := authenticateGRPC(stream.Context(), engine, true)
+		ctx, err := authenticateGRPC(stream.Context(), engine, true, "")
 		if err != nil {
 			return err
 		}
@@ -46,7 +50,7 @@ type authenticatedServerStream struct {
 
 func (s *authenticatedServerStream) Context() context.Context { return s.ctx }
 
-func authenticateGRPC(ctx context.Context, engine *sdk.Atol, streaming bool) (context.Context, error) {
+func authenticateGRPC(ctx context.Context, engine *sdk.Atol, streaming bool, procedure string) (context.Context, error) {
 	scheme, token := extractGRPCAuthToken(ctx)
 	if token == "" {
 		return nil, status.Error(codes.Unauthenticated, "missing bearer token")
@@ -63,18 +67,24 @@ func authenticateGRPC(ctx context.Context, engine *sdk.Atol, streaming bool) (co
 	if err != nil {
 		return nil, status.Error(codes.Unauthenticated, "invalid token")
 	}
+	if claims.Machine {
+		if machineCtx, ok := admitMachineRPC(ctx, engine, scheme, token, procedure, claims, streaming); ok {
+			return machineCtx, nil
+		}
+		return nil, status.Error(codes.Unauthenticated, "machine token rejected")
+	}
 	if streaming && claims != nil && (claims.TestUser || claims.AuthMethod == "test") {
 		return nil, status.Error(codes.Unauthenticated, "test-user tokens cannot open streams")
 	}
 	if err := engine.CheckTokenSession(claims, sessionID); err != nil {
 		return nil, status.Error(codes.Unauthenticated, "session rejected")
 	}
-	clientIP, dpopVerified := verifiedHTTPAuth(ctx, engine, token)
+	auth := verifiedHTTPAuth(ctx, engine, token)
 	bound := claims != nil && claims.Cnf != nil && claims.Cnf.JKT != ""
-	if (bound || strings.EqualFold(scheme, "DPoP")) && !dpopVerified {
+	if (bound || strings.EqualFold(scheme, "DPoP")) && !auth.dpopVerified {
 		return nil, status.Error(codes.Unauthenticated, "DPoP token requires HTTP middleware")
 	}
-	principal.ClientIP = clientIP
+	principal.ClientIP = auth.clientIP
 	ctx = sdk.ContextWithUser(ctx, principal)
 	ctx = sdk.ContextWithClaims(ctx, claims)
 	if identity != nil {

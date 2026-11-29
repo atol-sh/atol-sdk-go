@@ -49,6 +49,18 @@ type Config struct {
 	// JWKSUrl is the JWKS endpoint URL. Defaults to ControlPlaneURL + "/.well-known/jwks.json".
 	JWKSUrl string
 
+	// MachineJWKSUrl opts into the tenant's dedicated machine keyset. Configure
+	// MachineAudience, MachineResourceOrigin, Issuer, StoreID and a replay guard
+	// with it. Ordinary OIDC keys are verified separately.
+	MachineJWKSUrl string
+
+	// MachineAudience is the exact customer-resource audience.
+	MachineAudience string
+
+	// MachineResourceOrigin is the trusted public scheme and host used for
+	// machine proofs. The request path must be preserved by reverse proxies.
+	MachineResourceOrigin string
+
 	// BootstrapTimeout is the max time for Bootstrap() to pull the initial
 	// state (model, tuples, bundle, data) and run materializers. Default 10s.
 	BootstrapTimeout time.Duration

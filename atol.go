@@ -32,6 +32,7 @@ var ErrAccessDenied = errors.New("access denied")
 // (Zanzibar, OPA, token validator) for in-process authorization.
 type Atol struct {
 	config              Config
+	machineOrigin       string
 	httpClient          *http.Client
 	zanzibar            *zanzibar.Engine
 	zanzibarStore       *store.MemoryStore
@@ -156,7 +157,12 @@ func New(config Config, opts ...NewOption) (*Atol, error) {
 		config.BootstrapInterval = *no.bootstrapInterval
 	}
 
+	explicitIssuer := config.Issuer != ""
 	config.defaults()
+	machineOrigin, err := machineResourceConfig(config, explicitIssuer, no.replayGuard)
+	if err != nil {
+		return nil, err
+	}
 	if config.AllowTestTokens && config.StoreID == "" {
 		return nil, fmt.Errorf("test-token acceptance requires a canonical store ID")
 	}
@@ -193,6 +199,9 @@ func New(config Config, opts ...NewOption) (*Atol, error) {
 		var validatorOptions []ValidatorOption
 		if config.AllowTestTokens {
 			validatorOptions = append(validatorOptions, WithAllowTestTokens(), WithExpectedOrgID(config.StoreID))
+		}
+		if machineOrigin != "" {
+			validatorOptions = append(validatorOptions, WithMachineTokens(config.MachineJWKSUrl, config.MachineAudience), WithExpectedOrgID(config.StoreID))
 		}
 		validator = NewTokenValidator(config.JWKSUrl, config.Issuer, config.Audience, validatorOptions...)
 	}
@@ -276,6 +285,7 @@ func New(config Config, opts ...NewOption) (*Atol, error) {
 
 	a := &Atol{
 		config:              config,
+		machineOrigin:       machineOrigin,
 		httpClient:          httpClient,
 		zanzibar:            zanzibarEngine,
 		zanzibarStore:       zanzibarStore,
@@ -347,7 +357,7 @@ func (a *Atol) Authorize(ctx context.Context, action, resource string) (*Decisio
 	}
 
 	// Include device intelligence context if available.
-	if dc := device.DeviceFromContext(ctx); dc != nil {
+	if dc := DeviceFromContext(ctx); dc != nil {
 		extra = device.InjectOPAInput(extra, dc)
 	}
 

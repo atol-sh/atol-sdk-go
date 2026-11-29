@@ -433,6 +433,50 @@ that same HTTP middleware for any DPoP-scheme or DPoP-bound token. Set
 `Config.RequireDPoP = true` to reject plain Bearer tokens entirely once all your
 clients are DPoP-capable.
 
+## Machine access tokens
+
+Pin the tenant issuer, canonical tenant ID, dedicated machine JWKS, and exact
+machine audience. Keep the ordinary OIDC JWKS separate even if the user and
+machine audiences are the same.
+
+```go
+engine, err := sdk.New(sdk.Config{
+    Issuer:                "https://acme.atol.sh",
+    StoreID:               tenantID,
+    MachineJWKSUrl:        machineJWKSURL, // pinned URL from the tenant discovery document
+    MachineAudience:       "https://api.acme.example",
+    MachineResourceOrigin: "https://api.acme.example",
+}, sdk.WithDPoPReplayGuard(sharedReplayGuard))
+// Handle err before registering routes.
+
+machineRoutes := map[middleware.MachineRoute]middleware.MachinePolicy{
+    {Method: http.MethodPost, Path: "/operate"}: func(_ context.Context, p sdk.MachinePrincipal) bool {
+        return p.ClientID == allowedKeyID
+    },
+}
+mux.Handle("POST /operate", middleware.MachineHTTPMiddleware(engine, machineRoutes)(handler))
+```
+
+For Connect or gRPC over `ServeHTTP`, use `middleware.MachineRPCBridge` on the
+RPC handler and install the SDK's unary and streaming interceptors. Declare
+policies for exact procedure paths such as `/acme.Operations/Run`. Only
+unary RPCs admit machine access tokens. Each handler reads its typed identity
+with `sdk.MachinePrincipalFromContext`. `TokenID` identifies the access token
+and `ClientID` identifies the current API key. When replacing a key, update the
+application's allowlist to the new client ID.
+
+The resource verifies `Authorization: DPoP` and an ES256 proof with `ath`
+for each request. Set `MachineResourceOrigin` to the public HTTPS origin and
+preserve the request path through proxies. The machine proof verifier uses the
+configured origin and ignores forwarded host and scheme headers. Replay
+enforcement must use one atomic backend shared by all verifier replicas. For a
+deployment with exactly one verifier, opt into
+`sdk.NewSingleVerifierReplayGuard()` explicitly.
+
+Direct `TokenValidator.ValidateToken` with `sdk.WithMachineTokens` only verifies
+the JWT claim profile. The machine token ID is in `AtolClaims.TokenID`. A
+protected endpoint must also verify the DPoP proof and authorize the route.
+
 ## Device intelligence
 
 With `Config.Device.Enabled = true`, the middleware reads the `X-Atol-Device-Id`

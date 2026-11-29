@@ -218,7 +218,15 @@ func (v *DPoPValidator) Validate(r *http.Request, expectedJKT, accessToken strin
 // http.Request. ctx is threaded to the replay guard so a shared backend can
 // honor cancellation and deadlines.
 func (v *DPoPValidator) validateString(ctx context.Context, raw, expectedHTM, expectedHTU, expectedJKT, expectedAccessToken string) (*DPoPProof, error) {
-	tok, err := josejwt.ParseSigned(raw, DPoPSupportedAlgs)
+	return v.validateProof(ctx, raw, expectedHTM, expectedHTU, expectedJKT, expectedAccessToken, "")
+}
+
+func (v *DPoPValidator) validateProof(ctx context.Context, raw, expectedHTM, expectedHTU, expectedJKT, expectedAccessToken, machineOrigin string) (*DPoPProof, error) {
+	algs := DPoPSupportedAlgs
+	if machineOrigin != "" {
+		algs = []jose.SignatureAlgorithm{jose.ES256}
+	}
+	tok, err := josejwt.ParseSigned(raw, algs)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrDPoPMalformed, err)
 	}
@@ -256,11 +264,18 @@ func (v *DPoPValidator) validateString(ctx context.Context, raw, expectedHTM, ex
 		return nil, fmt.Errorf("%w: %v", ErrDPoPSignature, err)
 	}
 
-	if !strings.EqualFold(claims.HTM, expectedHTM) {
+	if machineOrigin != "" {
+		if claims.HTM != expectedHTM {
+			return nil, ErrDPoPMethodMismatch
+		}
+		proofURI := canonicalMachineProofURI(claims.HTU)
+		if proofURI == "" || proofURI != canonicalMachineProofURI(expectedHTU) {
+			return nil, ErrDPoPURIMismatch
+		}
+	} else if !strings.EqualFold(claims.HTM, expectedHTM) {
 		return nil, fmt.Errorf("%w: proof.htm=%q, request method=%q",
 			ErrDPoPMethodMismatch, claims.HTM, expectedHTM)
-	}
-	if normalizeDPoPURI(claims.HTU) != normalizeDPoPURI(expectedHTU) {
+	} else if normalizeDPoPURI(claims.HTU) != normalizeDPoPURI(expectedHTU) {
 		return nil, fmt.Errorf("%w: proof.htu=%q, request URI=%q",
 			ErrDPoPURIMismatch, claims.HTU, expectedHTU)
 	}
@@ -285,24 +300,16 @@ func (v *DPoPValidator) validateString(ctx context.Context, raw, expectedHTM, ex
 	}
 	iat := time.Unix(claims.IAT, 0)
 	now := time.Now()
-	if iat.After(now.Add(v.skew)) || iat.Before(now.Add(-v.maxAge-v.skew)) {
+	maxAge := v.maxAge + v.skew
+	if machineOrigin != "" {
+		maxAge = machineProofMaxAge
+	}
+	if iat.After(now.Add(v.skew)) || !now.Before(iat.Add(maxAge)) {
 		return nil, fmt.Errorf("%w: iat=%s now=%s maxAge=%s",
 			ErrDPoPStale, iat.Format(time.RFC3339), now.Format(time.RFC3339), v.maxAge)
 	}
 	if claims.JTI == "" {
 		return nil, fmt.Errorf("%w: jti missing", ErrDPoPMalformed)
-	}
-	// Replay guard entries can be evicted once the proof can no longer be
-	// accepted as fresh: iat + maxAge + skew.
-	expiresAt := iat.Add(v.maxAge + v.skew)
-	fresh, err := v.guard.CheckAndRecord(ctx, claims.JTI, expiresAt)
-	if err != nil {
-		// Fail closed: a replay check that could not run must not be assumed
-		// to have passed.
-		return nil, fmt.Errorf("%w: %v", ErrDPoPReplayBackend, err)
-	}
-	if !fresh {
-		return nil, ErrDPoPReplay
 	}
 
 	jkt, err := jwkThumbprintSHA256(&key)
@@ -312,6 +319,23 @@ func (v *DPoPValidator) validateString(ctx context.Context, raw, expectedHTM, ex
 	if expectedJKT != "" && jkt != expectedJKT {
 		return nil, fmt.Errorf("%w: token jkt=%q, proof jkt=%q",
 			ErrDPoPJKTMismatch, expectedJKT, jkt)
+	}
+
+	expiresAt := iat.Add(maxAge)
+	replayKey := claims.JTI
+	if machineOrigin != "" {
+		replayKey = machineProofReplayKey(machineOrigin, jkt, claims.JTI)
+		// Keep the record through the acceptance window of a slower replica.
+		expiresAt = expiresAt.Add(v.skew)
+	}
+	fresh, err := v.guard.CheckAndRecord(ctx, replayKey, expiresAt)
+	if err != nil {
+		// Fail closed: a replay check that could not run must not be assumed
+		// to have passed.
+		return nil, fmt.Errorf("%w: %v", ErrDPoPReplayBackend, err)
+	}
+	if !fresh {
+		return nil, ErrDPoPReplay
 	}
 
 	return &DPoPProof{

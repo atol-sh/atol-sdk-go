@@ -41,6 +41,9 @@ type Identity struct {
 
 // UserFromContext extracts the authenticated principal from the context.
 func UserFromContext(ctx context.Context) (*Principal, bool) {
+	if _, machine := MachinePrincipalFromContext(ctx); machine {
+		return nil, false
+	}
 	p, ok := ctx.Value(userContextKey).(*Principal)
 	return p, ok
 }
@@ -52,6 +55,9 @@ func ContextWithUser(ctx context.Context, p *Principal) context.Context {
 
 // IdentityFromContext extracts the scheme-specific identity from the context.
 func IdentityFromContext(ctx context.Context) (Identity, bool) {
+	if _, machine := MachinePrincipalFromContext(ctx); machine {
+		return Identity{}, false
+	}
 	id, ok := ctx.Value(identityContextKey).(Identity)
 	return id, ok
 }
@@ -63,6 +69,9 @@ func ContextWithIdentity(ctx context.Context, id Identity) context.Context {
 
 // ClaimsFromContext extracts the Atol JWT claims from the context.
 func ClaimsFromContext(ctx context.Context) (*atolidentity.AtolClaims, bool) {
+	if _, machine := MachinePrincipalFromContext(ctx); machine {
+		return nil, false
+	}
 	c, ok := ctx.Value(claimsContextKey).(*atolidentity.AtolClaims)
 	return c, ok
 }
