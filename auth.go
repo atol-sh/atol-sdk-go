@@ -116,7 +116,10 @@ func (v *TokenValidator) ValidateToken(ctx context.Context, rawToken string) (*P
 	// Verify signature and extract claims.
 	var standard gojosejwt.Claims
 	var custom atolidentity.AtolClaims
-	if err := tok.Claims(keys[0].Key, &standard, &custom); err != nil {
+	var oidc struct {
+		AuthTime *int64 `json:"auth_time"`
+	}
+	if err := tok.Claims(keys[0].Key, &standard, &custom, &oidc); err != nil {
 		return nil, nil, nil, "", fmt.Errorf("verify claims: %w", err)
 	}
 
@@ -141,6 +144,12 @@ func (v *TokenValidator) ValidateToken(ctx context.Context, rawToken string) (*P
 	if (custom.TestUser || custom.AuthMethod == "test") &&
 		(standard.Expiry == nil || !standard.Expiry.Time().After(time.Now())) {
 		return nil, nil, nil, "", ErrTestTokenRejected
+	}
+
+	// Use the OIDC timestamp when provided. Older direct-mint tokens carry
+	// the equivalent Atol claim in custom.AuthTime.
+	if oidc.AuthTime != nil {
+		custom.AuthTime = *oidc.AuthTime
 	}
 
 	// Populate principal with all available claims.

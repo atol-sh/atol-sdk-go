@@ -31,6 +31,7 @@ type AtolClaims struct {
 	TrustDomain string `json:"atol:trust_domain,omitempty"`
 
 	// AuthTime is the Unix timestamp of when authentication occurred.
+	// TokenValidator uses the standard auth_time claim when available.
 	AuthTime int64 `json:"atol:auth_time,omitempty"`
 
 	// IdentityID is the scheme-specific identity identifier (e.g., oidc://...).
