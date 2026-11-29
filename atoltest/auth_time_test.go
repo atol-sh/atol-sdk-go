@@ -1,6 +1,8 @@
 package atoltest
 
 import (
+	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -34,11 +36,15 @@ func TestValidateTokenAuthTime(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "standard", claims: map[string]any{"auth_time": standard.Unix()}, want: standard},
+		{name: "fractional standard", claims: map[string]any{"auth_time": json.RawMessage(fmt.Appendf(nil, "%d.75", standard.Unix()))}, want: standard},
+		{name: "exponent standard", claims: map[string]any{"auth_time": json.RawMessage(fmt.Appendf(nil, "%de-1", standard.Unix()*10+7))}, want: standard},
 		{name: "legacy", claims: map[string]any{"atol:auth_time": legacy.Unix()}, want: legacy},
 		{name: "standard wins over newer legacy", claims: map[string]any{"auth_time": standard.Unix(), "atol:auth_time": legacy.Unix()}, want: standard},
 		{name: "absent even with iat"},
 		{name: "zero standard does not use legacy", claims: map[string]any{"auth_time": 0, "atol:auth_time": legacy.Unix()}},
 		{name: "non-numeric standard", claims: map[string]any{"auth_time": "invalid", "atol:auth_time": legacy.Unix()}, wantErr: true},
+		{name: "quoted numeric standard", claims: map[string]any{"auth_time": fmt.Sprint(standard.Unix())}, wantErr: true},
+		{name: "out of range standard", claims: map[string]any{"auth_time": 1e20}, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			token, err := gojosejwt.Signed(signer).Claims(base).Claims(tc.claims).Serialize()
@@ -48,7 +54,7 @@ func TestValidateTokenAuthTime(t *testing.T) {
 			principal, _, claims, _, err := validator.ValidateToken(t.Context(), token)
 			if tc.wantErr {
 				if err == nil {
-					t.Fatal("ValidateToken accepted a non-numeric auth_time")
+					t.Fatal("ValidateToken accepted an invalid auth_time")
 				}
 				return
 			}

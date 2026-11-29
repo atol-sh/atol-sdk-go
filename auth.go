@@ -117,7 +117,7 @@ func (v *TokenValidator) ValidateToken(ctx context.Context, rawToken string) (*P
 	var standard gojosejwt.Claims
 	var custom atolidentity.AtolClaims
 	var oidc struct {
-		AuthTime *int64 `json:"auth_time"`
+		AuthTime *float64 `json:"auth_time"`
 	}
 	if err := tok.Claims(keys[0].Key, &standard, &custom, &oidc); err != nil {
 		return nil, nil, nil, "", fmt.Errorf("verify claims: %w", err)
@@ -149,7 +149,12 @@ func (v *TokenValidator) ValidateToken(ctx context.Context, rawToken string) (*P
 	// Use the OIDC timestamp when provided. Older direct-mint tokens carry
 	// the equivalent Atol claim in custom.AuthTime.
 	if oidc.AuthTime != nil {
-		custom.AuthTime = *oidc.AuthTime
+		seconds := *oidc.AuthTime
+		if seconds < -1<<63 || seconds >= 1<<63 {
+			return nil, nil, nil, "", fmt.Errorf("validate claims: auth_time is out of range")
+		}
+		// NumericDate permits fractional seconds. Truncate to keep whole-second claims.
+		custom.AuthTime = int64(seconds)
 	}
 
 	// Populate principal with all available claims.
