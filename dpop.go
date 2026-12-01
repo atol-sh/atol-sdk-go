@@ -124,7 +124,8 @@ type DPoPValidator struct {
 	// guard records seen jti values for replay protection. Defaults to an
 	// in-memory per-process guard; swap via WithReplayGuard for a shared
 	// backend in a horizontally-scaled deployment.
-	guard ReplayGuard
+	guard           ReplayGuard
+	guardConfigured bool
 
 	// metrics records bounded-cardinality DPoP outcome counters. May be nil.
 	metrics *dpopMetrics
@@ -142,6 +143,7 @@ func WithReplayGuard(g ReplayGuard) DPoPValidatorOption {
 	return func(v *DPoPValidator) {
 		if g != nil {
 			v.guard = g
+			v.guardConfigured = true
 		}
 	}
 }
@@ -284,11 +286,11 @@ func (v *DPoPValidator) validateProof(ctx context.Context, raw, expectedHTM, exp
 	// the same key (RFC 9449 section 4.2). We only check when the caller
 	// supplied the access token (i.e. at a protected resource, not the token
 	// endpoint). A present-but-mismatched ath is ALWAYS fatal; a missing ath
-	// is fatal only under WithRequireATH.
+	// is fatal for machine proofs and under WithRequireATH.
 	if expectedAccessToken != "" {
 		expectedATH := accessTokenHash(expectedAccessToken)
 		switch {
-		case claims.ATH == "" && v.requireATH:
+		case claims.ATH == "" && (v.requireATH || machineOrigin != ""):
 			return nil, fmt.Errorf("%w: proof omits ath", ErrDPoPATHMismatch)
 		case claims.ATH != "" && claims.ATH != expectedATH:
 			return nil, fmt.Errorf("%w: proof ath does not match access token", ErrDPoPATHMismatch)

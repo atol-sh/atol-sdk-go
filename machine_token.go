@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
 	gojosejwt "github.com/go-jose/go-jose/v4/jwt"
 
 	atolidentity "atol.sh/sdk-go/identity"
@@ -41,6 +43,50 @@ func WithMachineTokens(jwksURL, audience string) ValidatorOption {
 			v.machineAudience = ""
 		}
 	}
+}
+
+// WithMachineTokenFailFast bounds a machine JWKS fetch to timeout and
+// rejects immediately when another fetch is in progress or the refresh rate
+// limit is active. Cached signing keys remain usable until their TTL expires.
+// A nonpositive timeout rejects machine tokens. Ordinary JWTs are unaffected.
+func WithMachineTokenFailFast(timeout time.Duration) ValidatorOption {
+	return func(v *TokenValidator) {
+		v.machineKeyTimeout = &timeout
+	}
+}
+
+// ValidateMachineToken verifies a resource request's DPoP authorization and
+// matches the signed client ID to the expected API key ID. Supply the public
+// resource origin and API key ID from trusted configuration. Install an
+// explicit replay guard on dpop and share it across verifier instances.
+// The caller owns revocation and route authorization.
+func (v *TokenValidator) ValidateMachineToken(r *http.Request, dpop *DPoPValidator, resourceOrigin, expectedClientID string) (*atolidentity.AtolClaims, error) {
+	origin := machineResourceOrigin(resourceOrigin)
+	if r == nil || dpop == nil || !dpop.guardConfigured || origin == "" || !isMachineKeyID(expectedClientID) {
+		return nil, ErrMachineTokenRejected
+	}
+	headers := r.Header.Values("Authorization")
+	if len(headers) != 1 {
+		return nil, ErrMachineTokenRejected
+	}
+	scheme, rawToken, ok := strings.Cut(headers[0], " ")
+	if !ok || !strings.EqualFold(scheme, "DPoP") {
+		return nil, ErrMachineTokenRejected
+	}
+	token, err := gojosejwt.ParseSigned(rawToken, []jose.SignatureAlgorithm{jose.RS256})
+	if err != nil || len(token.Headers) != 1 {
+		return nil, ErrMachineTokenRejected
+	}
+	header := token.Headers[0]
+	typ, _ := header.ExtraHeaders[jose.HeaderType].(string)
+	claims, err := v.validateMachineToken(r.Context(), token, header.KeyID, typ)
+	if err != nil || claims.ClientID != expectedClientID {
+		return nil, ErrMachineTokenRejected
+	}
+	if err := dpop.verifyMachineRequest(r, origin, claims.Cnf.JKT, rawToken); err != nil {
+		return nil, err
+	}
+	return claims, nil
 }
 
 func validMachineTrust(issuer, ordinaryJWKS, machineJWKS, audience string) bool {
@@ -73,7 +119,7 @@ func (v *TokenValidator) validateMachineToken(ctx context.Context, tok *gojosejw
 	if v.machineJWKS == nil || v.expectedOrgID == "" || kid == "" || typ != "at+jwt" {
 		return nil, ErrMachineTokenRejected
 	}
-	keys, err := v.machineJWKS.FindKey(ctx, kid)
+	keys, err := v.findMachineKey(ctx, kid)
 	if err != nil || len(keys) != 1 {
 		return nil, ErrMachineTokenRejected
 	}
@@ -97,6 +143,18 @@ func (v *TokenValidator) validateMachineToken(ctx context.Context, tok *gojosejw
 	claims.Machine = true
 	claims.TokenID = common.ID
 	return &claims, nil
+}
+
+func (v *TokenValidator) findMachineKey(ctx context.Context, kid string) ([]jose.JSONWebKey, error) {
+	if v.machineKeyTimeout == nil {
+		return v.machineJWKS.FindKey(ctx, kid)
+	}
+	if *v.machineKeyTimeout <= 0 {
+		return nil, ErrMachineTokenRejected
+	}
+	ctx, cancel := context.WithTimeout(ctx, *v.machineKeyTimeout)
+	defer cancel()
+	return v.machineJWKS.FindKeyFailFast(ctx, kid)
 }
 
 func (v *TokenValidator) validMachineClaims(common gojosejwt.Claims, claims atolidentity.AtolClaims, fields machineClaimFields) bool {

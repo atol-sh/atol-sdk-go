@@ -477,6 +477,19 @@ Direct `TokenValidator.ValidateToken` with `sdk.WithMachineTokens` only verifies
 the JWT claim profile. The machine token ID is in `AtolClaims.TokenID`. A
 protected endpoint must also verify the DPoP proof and authorize the route.
 
+At a custom resource endpoint, use
+`TokenValidator.ValidateMachineToken(request, dpopValidator, resourceOrigin, expectedClientID)`.
+Configure the proof validator with `sdk.WithReplayGuard(guard)`. Provide the
+public origin and expected API key ID from trusted configuration.
+The SDK verifies the DPoP authorization scheme, signed client ID, and proof
+bindings to the request, key, and access token. Apply revocation and route
+policy in your application.
+
+Opt in to `sdk.WithMachineTokenFailFast(200*time.Millisecond)` on a
+`TokenValidator` to bound a machine JWKS fetch and reject without waiting for
+an in-flight refresh or refresh cooldown. A fresh cached key can still validate
+during a JWKS outage. Your caller context can impose a shorter deadline.
+
 ## Device intelligence
 
 With `Config.Device.Enabled = true`, the middleware reads the `X-Atol-Device-Id`

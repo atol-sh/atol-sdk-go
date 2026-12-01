@@ -31,15 +31,16 @@ var ErrTestTokenRejected = errors.New("test-user token rejected")
 
 // TokenValidator validates Atol-issued JWTs and extracts claims.
 type TokenValidator struct {
-	jwks            *atolidentity.JWKSFetcher
-	jwksURL         string
-	machineJWKS     *atolidentity.JWKSFetcher
-	machineAudience string
-	issuer          string
-	audience        string // optional: when set, JWT aud must contain this value
-	expectedOrgID   string // optional tenant pin for test-user tokens
-	requiredType    string // optional: when set, JWT header typ must equal this value
-	allowTestTokens bool
+	jwks              *atolidentity.JWKSFetcher
+	jwksURL           string
+	machineJWKS       *atolidentity.JWKSFetcher
+	machineAudience   string
+	machineKeyTimeout *time.Duration
+	issuer            string
+	audience          string // optional: when set, JWT aud must contain this value
+	expectedOrgID     string // optional tenant pin for test-user tokens
+	requiredType      string // optional: when set, JWT header typ must equal this value
+	allowTestTokens   bool
 }
 
 // ValidatorOption configures a TokenValidator.

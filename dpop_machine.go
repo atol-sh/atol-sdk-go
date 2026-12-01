@@ -15,14 +15,21 @@ func machineResourceConfig(c Config, explicitIssuer bool, guard ReplayGuard) (st
 	if c.MachineJWKSUrl == "" && c.MachineAudience == "" && c.MachineResourceOrigin == "" {
 		return "", nil
 	}
-	origin := machineURL(c.MachineResourceOrigin)
-	if !explicitIssuer || c.StoreID == "" || guard == nil || origin == nil ||
-		(origin.Path != "" && origin.Path != "/") ||
+	origin := machineResourceOrigin(c.MachineResourceOrigin)
+	if !explicitIssuer || c.StoreID == "" || guard == nil || origin == "" ||
 		!validMachineTrust(c.Issuer, c.JWKSUrl, c.MachineJWKSUrl, c.MachineAudience) {
 		return "", fmt.Errorf("machine access requires a pinned issuer, tenant, machine JWKS, audience, resource origin, and replay guard")
 	}
+	return origin, nil
+}
+
+func machineResourceOrigin(raw string) string {
+	origin := machineURL(raw)
+	if origin == nil || (origin.Path != "" && origin.Path != "/") {
+		return ""
+	}
 	origin.Path = "/"
-	return strings.TrimSuffix(canonicalMachineProofURI(origin.String()), "/"), nil
+	return strings.TrimSuffix(canonicalMachineProofURI(origin.String()), "/")
 }
 
 // NewSingleVerifierReplayGuard creates an in-memory machine proof replay guard
@@ -37,17 +44,21 @@ func NewSingleVerifierReplayGuard() ReplayGuard {
 // verified token's JWK thumbprint and the raw token, enforce the DPoP scheme,
 // and apply an explicit route policy before granting access.
 func (a *Atol) VerifyMachineProof(r *http.Request, jkt, token string) error {
-	if a.machineOrigin == "" || !validBase64URL(jkt, sha256.Size) || token == "" ||
-		r.URL == nil || !strings.HasPrefix(r.URL.Path, "/") {
+	return a.dpopValidator.verifyMachineRequest(r, a.machineOrigin, jkt, token)
+}
+
+func (v *DPoPValidator) verifyMachineRequest(r *http.Request, origin, jkt, token string) error {
+	if origin == "" || !validBase64URL(jkt, sha256.Size) || token == "" ||
+		r == nil || r.URL == nil || !strings.HasPrefix(r.URL.Path, "/") || v == nil || v.guard == nil {
 		return ErrMachineTokenRejected
 	}
 	headers := r.Header.Values("DPoP")
 	if len(headers) != 1 || len(headers[0]) == 0 || len(headers[0]) > 8<<10 {
 		return ErrDPoPMalformed
 	}
-	uri := a.machineOrigin + r.URL.EscapedPath()
-	_, err := a.dpopValidator.validateProof(r.Context(), headers[0], r.Method, uri, jkt, token, a.machineOrigin)
-	a.dpopValidator.metrics.recordOutcome(err)
+	uri := origin + r.URL.EscapedPath()
+	_, err := v.validateProof(r.Context(), headers[0], r.Method, uri, jkt, token, origin)
+	v.metrics.recordOutcome(err)
 	return err
 }
 
