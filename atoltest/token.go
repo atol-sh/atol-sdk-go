@@ -4,9 +4,11 @@
 package atoltest
 
 import (
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
@@ -16,6 +18,8 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	gojosejwt "github.com/go-jose/go-jose/v4/jwt"
+
+	"atol.sh/sdk-go/internal/mldsajose"
 )
 
 // TokenFactory generates signed JWTs and serves their JWKS endpoint.
@@ -29,15 +33,16 @@ type TokenFactory struct {
 }
 
 type tokenSigningKey struct {
-	privateKey *rsa.PrivateKey
-	kid        string
+	key    jose.SigningKey
+	public any
+	kid    string
 }
 
 // NewTokenFactory generates an RS256 key pair and starts a JWKS server.
 // Cleanup is automatic via t.Cleanup.
 func NewTokenFactory(t testing.TB) *TokenFactory {
 	t.Helper()
-	return newTokenFactory(t, nil)
+	return newTokenFactory(t, newTokenSigningKey(t), nil)
 }
 
 // NewMachineTokenFactory serves separate ordinary and machine signing keys
@@ -45,12 +50,20 @@ func NewTokenFactory(t testing.TB) *TokenFactory {
 func NewMachineTokenFactory(t testing.TB) *TokenFactory {
 	t.Helper()
 	machine := newTokenSigningKey(t)
-	return newTokenFactory(t, &machine)
+	return newTokenFactory(t, newTokenSigningKey(t), &machine)
 }
 
-func newTokenFactory(t testing.TB, machine *tokenSigningKey) *TokenFactory {
+// NewCNSATokenFactory serves distinct ML-DSA-87 keys for ordinary and machine
+// access tokens. Both token types use the at+jwt profile.
+func NewCNSATokenFactory(t testing.TB) *TokenFactory {
 	t.Helper()
-	f := &TokenFactory{tokenSigningKey: newTokenSigningKey(t), machine: machine}
+	machine := newMLDSA87TokenSigningKey(t)
+	return newTokenFactory(t, newMLDSA87TokenSigningKey(t), &machine)
+}
+
+func newTokenFactory(t testing.TB, ordinary tokenSigningKey, machine *tokenSigningKey) *TokenFactory {
+	t.Helper()
+	f := &TokenFactory{tokenSigningKey: ordinary, machine: machine}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/jwks.json", f.tokenSigningKey.serveJWKS)
 	if machine != nil {
@@ -79,10 +92,31 @@ func newTokenSigningKey(t testing.TB) tokenSigningKey {
 	kid := "test-" + hex.EncodeToString(hash[:8])
 
 	return tokenSigningKey{
-		privateKey: key,
-		kid:        kid,
+		key: jose.SigningKey{Algorithm: jose.RS256, Key: key},
+		public: jose.JSONWebKey{
+			Key: &key.PublicKey, KeyID: kid, Algorithm: string(jose.RS256), Use: "sig",
+		},
+		kid: kid,
 	}
+}
 
+func newMLDSA87TokenSigningKey(t testing.TB) tokenSigningKey {
+	t.Helper()
+	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		t.Fatalf("atoltest: generate ML-DSA-87 token key: %v", err)
+	}
+	digest := sha512.Sum384(key.PublicKey().Bytes())
+	kid := "test-" + hex.EncodeToString(digest[:])
+	return tokenSigningKey{
+		key: jose.SigningKey{Algorithm: mldsajose.Algorithm, Key: mldsa87FixtureSigner{key}},
+		public: struct {
+			mldsajose.PublicJWK
+			KeyID string `json:"kid"`
+			Use   string `json:"use"`
+		}{PublicJWK: mldsajose.EncodePublicJWK(key.PublicKey()), KeyID: kid, Use: "sig"},
+		kid: kid,
+	}
 }
 
 // Close shuts down the internal JWKS server.
@@ -145,6 +179,9 @@ func (f *TokenFactory) MintMachineToken(clientID, orgID, audience, jkt string, o
 }
 
 func (k tokenSigningKey) mint(issuer string, cfg tokenConfig, opts []TokenOption) string {
+	if k.key.Algorithm == mldsajose.Algorithm {
+		cfg.typ = "at+jwt"
+	}
 	for _, o := range opts {
 		o(&cfg)
 	}
@@ -152,10 +189,7 @@ func (k tokenSigningKey) mint(issuer string, cfg tokenConfig, opts []TokenOption
 	if cfg.typ != "" {
 		signerOpts = signerOpts.WithType(jose.ContentType(cfg.typ))
 	}
-	signer, err := jose.NewSigner(
-		jose.SigningKey{Algorithm: jose.RS256, Key: k.privateKey},
-		signerOpts,
-	)
+	signer, err := jose.NewSigner(k.key, signerOpts)
 	if err != nil {
 		panic("atoltest: create signer: " + err.Error())
 	}
@@ -210,16 +244,14 @@ func (k tokenSigningKey) mint(issuer string, cfg tokenConfig, opts []TokenOption
 }
 
 func (k tokenSigningKey) serveJWKS(w http.ResponseWriter, _ *http.Request) {
-	jwk := jose.JSONWebKey{
-		Key:       &k.privateKey.PublicKey,
-		KeyID:     k.kid,
-		Algorithm: string(jose.RS256),
-		Use:       "sig",
+	keys := struct {
+		Keys []any `json:"keys"`
+	}{
+		Keys: []any{k.public},
 	}
-	keySet := jose.JSONWebKeySet{Keys: []jose.JSONWebKey{jwk}}
 
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(keySet)
+	json.NewEncoder(w).Encode(keys)
 }
 
 // TokenOption configures a test token.

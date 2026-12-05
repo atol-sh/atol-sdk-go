@@ -34,6 +34,7 @@ type Atol struct {
 	config              Config
 	machineOrigin       string
 	httpClient          *http.Client
+	requireBundleDigest bool
 	zanzibar            *zanzibar.Engine
 	zanzibarStore       *store.MemoryStore
 	policy              *policyengine.Engine
@@ -87,6 +88,7 @@ type newOptions struct {
 	stalenessMode     *StalenessMode
 	bootstrapInterval *time.Duration
 	replayGuard       ReplayGuard
+	cnsaTLS           func() (*http.Client, error)
 }
 
 // WithLocalOnly creates an SDK instance that writes tuples directly to the
@@ -170,12 +172,9 @@ func New(config Config, opts ...NewOption) (*Atol, error) {
 		return nil, fmt.Errorf("disable sync is incompatible with tenant serving lease enforcement")
 	}
 
-	// Build an HTTP client that HMAC-signs requests to the control plane.
-	httpClient := http.DefaultClient
-	if config.KeyID != "" && config.SecretKey != "" {
-		httpClient = &http.Client{
-			Transport: hmacpkg.NewTransport(config.KeyID, config.SecretKey, http.DefaultTransport),
-		}
+	httpClient, strictClient, err := sdkHTTPClients(config, no)
+	if err != nil {
+		return nil, err
 	}
 
 	zanzibarStore := store.NewMemoryStore()
@@ -194,17 +193,7 @@ func New(config Config, opts ...NewOption) (*Atol, error) {
 		}
 	}
 
-	var validator *TokenValidator
-	if config.JWKSUrl != "" {
-		var validatorOptions []ValidatorOption
-		if config.AllowTestTokens {
-			validatorOptions = append(validatorOptions, WithAllowTestTokens(), WithExpectedOrgID(config.StoreID))
-		}
-		if machineOrigin != "" {
-			validatorOptions = append(validatorOptions, WithMachineTokens(config.MachineJWKSUrl, config.MachineAudience), WithExpectedOrgID(config.StoreID))
-		}
-		validator = NewTokenValidator(config.JWKSUrl, config.Issuer, config.Audience, validatorOptions...)
-	}
+	validator := newConfiguredTokenValidator(config, strictClient, machineOrigin)
 
 	// Initialize decision logger if control plane is configured.
 	var decisionLogger *decision.Logger
@@ -282,11 +271,15 @@ func New(config Config, opts ...NewOption) (*Atol, error) {
 		dpopOpts = append(dpopOpts, withDPoPMetrics(dpopMetricsColl))
 	}
 	dpopOpts = append(dpopOpts, WithRequireATH())
+	if config.RequireMLDSA87 {
+		dpopOpts = append(dpopOpts, WithRequiredMLDSA87Proofs())
+	}
 
 	a := &Atol{
 		config:              config,
 		machineOrigin:       machineOrigin,
 		httpClient:          httpClient,
+		requireBundleDigest: no.cnsaTLS != nil,
 		zanzibar:            zanzibarEngine,
 		zanzibarStore:       zanzibarStore,
 		policy:              policyEngine,

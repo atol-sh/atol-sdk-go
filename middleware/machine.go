@@ -56,7 +56,7 @@ func admitMachineHTTP(w http.ResponseWriter, r *http.Request, next http.Handler,
 		return
 	}
 	if scheme != "DPoP" || engine.VerifyMachineProof(r, claims.Cnf.JKT, token) != nil {
-		sdk.WriteDPoPChallenge(w, nil, sdk.WithInvalidProofError())
+		engine.DPoPValidator().WriteChallenge(w, true, sdk.WithInvalidProofError())
 		return
 	}
 	principal := machinePrincipal(claims)

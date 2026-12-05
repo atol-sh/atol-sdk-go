@@ -21,6 +21,8 @@ const serviceResponseLimit = 1 << 20
 type ServiceError struct {
 	Status int
 	Code   string
+	// RetryAfter is the bounded server retry delay when provided.
+	RetryAfter time.Duration
 }
 
 func (e *ServiceError) Error() string {

@@ -7,6 +7,14 @@ import (
 	"time"
 )
 
+func TestMachineProofReplayKeySHA384(t *testing.T) {
+	t.Parallel()
+	const want = "machine_dpop:v2:hMP9eWu1n1Cac69n4hRXKTie5jbIlcgj4eTqMmKuJMaDXSdNk3ge6-MzRSNBsKod"
+	if got := machineProofReplayKey("https://api.example.com", "thumbprint", "proof-id"); got != want {
+		t.Errorf("machine replay key = %q, want %q", got, want)
+	}
+}
+
 func TestMachineDPoPFreshness(t *testing.T) {
 	t.Parallel()
 	prover := newTestProofBuilder(t)

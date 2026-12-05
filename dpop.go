@@ -17,6 +17,8 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	josejwt "github.com/go-jose/go-jose/v4/jwt"
+
+	"atol.sh/sdk-go/internal/mldsajose"
 )
 
 // DPoP (RFC 9449) resource-server validator.
@@ -88,16 +90,18 @@ var DPoPSupportedAlgs = []jose.SignatureAlgorithm{
 	jose.ES512,
 	jose.PS256,
 	jose.RS256,
+	jose.SignatureAlgorithm(mldsajose.Algorithm),
 }
 
-// ReplayGuard records DPoP proof `jti` values and reports whether each is
-// fresh (never seen within its validity window). Implementations must be
+// ReplayGuard records proof replay keys and reports whether each is fresh
+// within its validity window. Machine proofs use a versioned key derived from
+// the resource origin, JWK thumbprint, and proof `jti`. Implementations must be
 // atomic check-and-record: a shared backend has to use an atomic primitive
 // (e.g. SETNX / SET NX PX) or the cross-instance replay race simply moves
 // into the store.
 //
-// CheckAndRecord returns fresh=true when jti was not previously recorded (and
-// records it), fresh=false when jti is a replay. A non-nil error means the
+// CheckAndRecord returns fresh=true when the key was not previously recorded
+// (and records it), fresh=false when the key is a replay. A non-nil error means the
 // check could not be performed; per deny-by-default the validator rejects the
 // proof (ErrDPoPReplayBackend) rather than assuming freshness. expiresAt is
 // when the record may be evicted (the end of the proof's freshness window).
@@ -126,6 +130,7 @@ type DPoPValidator struct {
 	// backend in a horizontally-scaled deployment.
 	guard           ReplayGuard
 	guardConfigured bool
+	requireMLDSA87  bool
 
 	// metrics records bounded-cardinality DPoP outcome counters. May be nil.
 	metrics *dpopMetrics
@@ -145,6 +150,13 @@ func WithReplayGuard(g ReplayGuard) DPoPValidatorOption {
 			v.guard = g
 			v.guardConfigured = true
 		}
+	}
+}
+
+// WithRequiredMLDSA87Proofs limits accepted proofs to pure ML-DSA-87 with RFC 9964 keys.
+func WithRequiredMLDSA87Proofs() DPoPValidatorOption {
+	return func(v *DPoPValidator) {
+		v.requireMLDSA87 = true
 	}
 }
 
@@ -224,46 +236,9 @@ func (v *DPoPValidator) validateString(ctx context.Context, raw, expectedHTM, ex
 }
 
 func (v *DPoPValidator) validateProof(ctx context.Context, raw, expectedHTM, expectedHTU, expectedJKT, expectedAccessToken, machineOrigin string) (*DPoPProof, error) {
-	algs := DPoPSupportedAlgs
-	if machineOrigin != "" {
-		algs = []jose.SignatureAlgorithm{jose.ES256}
-	}
-	tok, err := josejwt.ParseSigned(raw, algs)
+	claims, jkt, err := v.verifyProofClaims(raw, machineOrigin != "")
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrDPoPMalformed, err)
-	}
-	if len(tok.Headers) != 1 {
-		return nil, fmt.Errorf("%w: expected exactly one signature header", ErrDPoPMalformed)
-	}
-	hdr := tok.Headers[0]
-
-	// RFC 9449 section 4.2: typ MUST be "dpop+jwt".
-	if hdr.ExtraHeaders == nil || hdr.ExtraHeaders["typ"] != "dpop+jwt" {
-		return nil, fmt.Errorf("%w: typ header must be dpop+jwt", ErrDPoPMalformed)
-	}
-	if hdr.JSONWebKey == nil {
-		return nil, fmt.Errorf("%w: missing jwk header", ErrDPoPMalformed)
-	}
-	key := *hdr.JSONWebKey
-	if !key.IsPublic() {
-		return nil, fmt.Errorf("%w: jwk is not a public key", ErrDPoPMalformed)
-	}
-	switch key.Key.(type) {
-	case *ecdsa.PublicKey, *rsa.PublicKey:
-		// OK.
-	default:
-		return nil, fmt.Errorf("%w: unsupported jwk key type %T", ErrDPoPMalformed, key.Key)
-	}
-
-	var claims struct {
-		JTI string `json:"jti"`
-		HTM string `json:"htm"`
-		HTU string `json:"htu"`
-		ATH string `json:"ath"`
-		IAT int64  `json:"iat"`
-	}
-	if err := tok.Claims(key.Key, &claims); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrDPoPSignature, err)
+		return nil, err
 	}
 
 	if machineOrigin != "" {
@@ -314,10 +289,6 @@ func (v *DPoPValidator) validateProof(ctx context.Context, raw, expectedHTM, exp
 		return nil, fmt.Errorf("%w: jti missing", ErrDPoPMalformed)
 	}
 
-	jkt, err := jwkThumbprintSHA256(&key)
-	if err != nil {
-		return nil, fmt.Errorf("%w: thumbprint: %v", ErrDPoPMalformed, err)
-	}
 	if expectedJKT != "" && jkt != expectedJKT {
 		return nil, fmt.Errorf("%w: token jkt=%q, proof jkt=%q",
 			ErrDPoPJKTMismatch, expectedJKT, jkt)
@@ -348,6 +319,63 @@ func (v *DPoPValidator) validateProof(ctx context.Context, raw, expectedHTM, exp
 		ATH:      claims.ATH,
 		IssuedAt: iat,
 	}, nil
+}
+
+func (v *DPoPValidator) verifyProofClaims(raw string, machine bool) (dpopClaims, string, error) {
+	if len(raw) > maxDPoPProofBytes {
+		return dpopClaims{}, "", ErrDPoPMalformed
+	}
+	segments, algorithm, err := dpopProtectedHeader(raw)
+	if err != nil {
+		return dpopClaims{}, "", err
+	}
+	if algorithm == mldsajose.Algorithm {
+		return verifyMLDSA87DPoP(segments)
+	}
+	if v.requireMLDSA87 {
+		return dpopClaims{}, "", ErrDPoPMalformed
+	}
+	algs := DPoPSupportedAlgs
+	if machine {
+		algs = []jose.SignatureAlgorithm{jose.ES256}
+	}
+	tok, err := josejwt.ParseSigned(raw, algs)
+	if err != nil {
+		return dpopClaims{}, "", fmt.Errorf("%w: %v", ErrDPoPMalformed, err)
+	}
+	if len(tok.Headers) != 1 {
+		return dpopClaims{}, "", fmt.Errorf("%w: expected exactly one signature header", ErrDPoPMalformed)
+	}
+	hdr := tok.Headers[0]
+
+	// RFC 9449 section 4.2: typ MUST be "dpop+jwt".
+	if hdr.ExtraHeaders == nil || hdr.ExtraHeaders["typ"] != "dpop+jwt" {
+		return dpopClaims{}, "", fmt.Errorf("%w: typ header must be dpop+jwt", ErrDPoPMalformed)
+	}
+	if hdr.JSONWebKey == nil {
+		return dpopClaims{}, "", fmt.Errorf("%w: missing jwk header", ErrDPoPMalformed)
+	}
+	key := *hdr.JSONWebKey
+	if !key.IsPublic() {
+		return dpopClaims{}, "", fmt.Errorf("%w: jwk is not a public key", ErrDPoPMalformed)
+	}
+	switch key.Key.(type) {
+	case *ecdsa.PublicKey, *rsa.PublicKey:
+		// OK.
+	default:
+		return dpopClaims{}, "", fmt.Errorf("%w: unsupported jwk key type %T", ErrDPoPMalformed, key.Key)
+	}
+
+	var claims dpopClaims
+	if err := tok.Claims(key.Key, &claims); err != nil {
+		return dpopClaims{}, "", fmt.Errorf("%w: %v", ErrDPoPSignature, err)
+	}
+
+	jkt, err := jwkThumbprintSHA256(&key)
+	if err != nil {
+		return dpopClaims{}, "", fmt.Errorf("%w: thumbprint: %v", ErrDPoPMalformed, err)
+	}
+	return claims, jkt, nil
 }
 
 // accessTokenHash returns base64url(SHA-256(token)) with no padding, matching
@@ -415,8 +443,14 @@ func normalizeDPoPURI(s string) string {
 		return s
 	}
 	u.RawQuery = ""
+	u.ForceQuery = false
 	u.Fragment = ""
-	host := u.Host
+	// Fold the address without folding a case-sensitive IPv6 zone ID.
+	address, zone, zoned := strings.Cut(u.Host, "%")
+	host := strings.ToLower(address)
+	if zoned {
+		host += "%" + zone
+	}
 	if strings.HasSuffix(host, ":80") && u.Scheme == "http" {
 		host = strings.TrimSuffix(host, ":80")
 	}

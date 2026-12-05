@@ -147,3 +147,16 @@ func TestSubject(t *testing.T) {
 		}
 	})
 }
+
+func TestSubjectSHA384(t *testing.T) {
+	const want = "em2_f258a0143e47a8bf8266d795e50f67cc9da8593e9ca4296f8a8bb592c875ef8f6c8abdc6bf82cf678e5812722ef19311"
+	for _, address := range []string{"user@Müller.de", "USER@MÜLLER.DE", " user@xn--mller-kva.de "} {
+		got, err := SubjectSHA384(address)
+		if got != want || err != nil {
+			t.Errorf("SubjectSHA384(%q) = %q, %v, want %q", address, got, err, want)
+		}
+	}
+	if got, err := SubjectSHA384("not-an-email"); got != "" || !errors.Is(err, ErrInvalidEmail) {
+		t.Errorf("invalid SubjectSHA384 = %q, %v, want empty and ErrInvalidEmail", got, err)
+	}
+}

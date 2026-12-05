@@ -3,6 +3,8 @@ package sdk
 import (
 	"net/http"
 	"strings"
+
+	"atol.sh/sdk-go/internal/mldsajose"
 )
 
 // challengeConfig accumulates ChallengeOption settings.
@@ -73,4 +75,17 @@ func WriteDPoPChallenge(w http.ResponseWriter, algs []string, opts ...ChallengeO
 
 	w.Header().Set("WWW-Authenticate", "DPoP "+strings.Join(params, ", "))
 	w.WriteHeader(http.StatusUnauthorized)
+}
+
+// WriteChallenge emits the algorithms accepted by this validator. A machine
+// resource accepts only the machine proof profile's algorithms.
+func (v *DPoPValidator) WriteChallenge(w http.ResponseWriter, machine bool, opts ...ChallengeOption) {
+	var algs []string
+	switch {
+	case v.requireMLDSA87:
+		algs = []string{mldsajose.Algorithm}
+	case machine:
+		algs = []string{"ES256", mldsajose.Algorithm}
+	}
+	WriteDPoPChallenge(w, algs, opts...)
 }

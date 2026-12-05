@@ -15,7 +15,7 @@ import (
 func TestValidateTokenAuthTime(t *testing.T) {
 	factory := NewTokenFactory(t)
 	signer, err := jose.NewSigner(
-		jose.SigningKey{Algorithm: jose.RS256, Key: factory.privateKey},
+		factory.key,
 		(&jose.SignerOptions{}).WithHeader("kid", factory.kid).WithType("at+jwt"),
 	)
 	if err != nil {

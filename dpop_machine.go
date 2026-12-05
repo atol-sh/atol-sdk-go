@@ -2,6 +2,7 @@ package sdk
 
 import (
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"fmt"
 	"net/http"
@@ -53,7 +54,7 @@ func (v *DPoPValidator) verifyMachineRequest(r *http.Request, origin, jkt, token
 		return ErrMachineTokenRejected
 	}
 	headers := r.Header.Values("DPoP")
-	if len(headers) != 1 || len(headers[0]) == 0 || len(headers[0]) > 8<<10 {
+	if len(headers) != 1 || len(headers[0]) == 0 || len(headers[0]) > maxDPoPProofBytes {
 		return ErrDPoPMalformed
 	}
 	uri := origin + r.URL.EscapedPath()
@@ -63,8 +64,8 @@ func (v *DPoPValidator) verifyMachineRequest(r *http.Request, origin, jkt, token
 }
 
 func machineProofReplayKey(origin, jkt, jti string) string {
-	digest := sha256.Sum256([]byte(origin + "\x00" + jkt + "\x00" + jti))
-	return "machine_dpop:" + base64.RawURLEncoding.EncodeToString(digest[:])
+	digest := sha512.Sum384([]byte("atol.machine-resource-dpop-replay.v2\x00" + origin + "\x00" + jkt + "\x00" + jti))
+	return "machine_dpop:v2:" + base64.RawURLEncoding.EncodeToString(digest[:])
 }
 
 func canonicalMachineProofURI(s string) string {

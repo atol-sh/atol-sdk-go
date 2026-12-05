@@ -14,6 +14,7 @@ package email
 
 import (
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"errors"
 	"strings"
@@ -89,11 +90,11 @@ const subjectPrefix = "em_"
 // wire-contract constant.
 const subjectHashBytes = 16
 
-// Subject returns the deterministic, privacy-preserving subject id for an email
-// address: subjectPrefix + the first 16 bytes of sha256(CanonicalEmail(raw)),
-// lowercase hex-encoded (e.g. "em_3f9a...e1"). Use it to key or pre-provision a
-// principal on an email without storing the raw address: the canonical email is
-// PII, the hash is not reversible.
+// Subject returns the retained em_ subject ID for an email address. It uses
+// the first 16 bytes of SHA-256 over the canonical address, encoded as lowercase
+// hex. Use it when matching an existing legacy grant. Use SubjectSHA384 for a
+// new grant in the current profile. Both identifiers are pseudonymous because
+// a known or guessed email address can be hashed and compared.
 //
 // Because it hashes the CANONICAL form, the id is identical across case,
 // Unicode (NFC), and IDN/punycode variants of the same address and matches
@@ -109,6 +110,18 @@ func Subject(raw string) (string, error) {
 	}
 	sum := sha256.Sum256([]byte(canon))
 	return subjectPrefix + hex.EncodeToString(sum[:subjectHashBytes]), nil
+}
+
+// SubjectSHA384 returns the v2 email subject ID. It uses the em2_ prefix and
+// lowercase hexadecimal encoding of the full, domain-separated SHA-384 digest
+// of the canonical address. Use it only across consumers configured for v2.
+func SubjectSHA384(raw string) (string, error) {
+	canon, err := CanonicalEmail(raw)
+	if err != nil {
+		return "", err
+	}
+	sum := sha512.Sum384([]byte("atol.zanzibar.email-subject.v2\x00" + canon))
+	return "em2_" + hex.EncodeToString(sum[:]), nil
 }
 
 // trimASCIISpace trims leading and trailing ASCII whitespace (space, tab, CR,

@@ -93,11 +93,8 @@ func TestUnwrapDEK_WithKnownVector(t *testing.T) {
 	}
 
 	// Create a known DEK and wrap it.
-	dek := []byte("this-is-a-32-byte-test-dek-val!")
-	if len(dek) != 31 {
-		// Pad to 32 bytes.
-		dek = append(dek, 0)
-	}
+	dek := make([]byte, 32)
+	copy(dek, "this-is-a-32-byte-test-dek-val!")
 
 	wrapped, err := WrapDEK(dek, kek)
 	if err != nil {
@@ -187,5 +184,40 @@ func TestWrapUnwrap_RoundTrip(t *testing.T) {
 
 	if !bytes.Equal(original, unwrapped) {
 		t.Errorf("got unwrapped %x, want %x", unwrapped, original)
+	}
+}
+
+func TestWrappedDEKInteroperabilityVectors(t *testing.T) {
+	const password, userID, clientID = "example password", "user-123", "atol_kid_client"
+	tests := []struct {
+		name    string
+		source  LegacyKeySource
+		wrapped string
+	}{
+		{"v2", 0, "v2.AAECAwQFBgcICQoLgYLgI9BKMAbg2Mtk95_kTnqTWVb6-LGGNd3-R6E-6KLlGO3d8nptzE2M5lXr4k1F"},
+		{"legacy issuer", LegacyAtolKey, "AAECAwQFBgcICQoLyTMi0SMKLxWxg7yyAOCvLHYjpuxqhr_mPk1LX5hFmYG-02Xi9MgDw1Z5ma0rElI1"},
+		{"legacy SDK", LegacyGoSDKKey, "AAECAwQFBgcICQoLbZgGguc/aCdABVDKk9uip66dviuMOnuZ5v1nyT1GRY+5U/nCEFdrS9Kf67AAEY5f"},
+	}
+	want := make([]byte, 32)
+	for i := range want {
+		want[i] = byte(i)
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var kek []byte
+			var err error
+			if tt.source == 0 {
+				kek, err = DeriveKEK(password, userID, clientID)
+			} else {
+				kek, err = DeriveLegacyKEK(password, userID, clientID, tt.source)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := UnwrapDEK(tt.wrapped, kek)
+			if err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("unwrap independent vector: %v", err)
+			}
+		})
 	}
 }

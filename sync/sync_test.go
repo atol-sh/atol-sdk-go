@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	apiv1 "atol.sh/sdk-go/gen/go/atol/api/v1"
 	"atol.sh/sdk-go/gen/go/atol/api/v1/apiv1connect"
@@ -665,6 +666,48 @@ func TestRun_NormalReconnectKeepsLastToken(t *testing.T) {
 
 	if c.ContinuationToken() != "tok-advanced" {
 		t.Errorf("ContinuationToken() = %q, want %q", c.ContinuationToken(), "tok-advanced")
+	}
+}
+
+func TestRunSuspendsPreviousLeaseWhileConnecting(t *testing.T) {
+	requested := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+		close(requested)
+		select {
+		case <-release:
+		case <-req.Context().Done():
+		}
+	}))
+	defer server.Close()
+	const tenant = "org-1"
+	client := atolsync.NewClient(server.URL, tenant, "last-token", server.Client(), nil, nil, zap.NewNop())
+	gate := client.ServingGate()
+	if err := gate.Renew(tenant, "previous", &apiv1.TenantServingStateUpdate{
+		State:            apiv1.TenantServingState_TENANT_SERVING_STATE_ACTIVE,
+		ServingChallenge: "previous",
+		LeaseExpiresAt:   timestamppb.New(time.Now().Add(20 * time.Second)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		client.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		close(release)
+		<-done
+	}()
+	select {
+	case <-requested:
+	case <-ctx.Done():
+		t.Fatal("SDK did not connect to resume")
+	}
+	if err := gate.RequireActive(tenant); !errors.Is(err, atolsync.ErrTenantServingLeaseUnavailable) {
+		t.Fatalf("previous lease authorized during reconnect: %v", err)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -12,17 +13,16 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	gojosejwt "github.com/go-jose/go-jose/v4/jwt"
+
+	"atol.sh/sdk-go/internal/mldsajose"
 )
 
-// DPoPProver mints DPoP proof JWTs signed by a fresh ES256 keypair, mirroring
-// what the React SDK produces in the browser. Pair its JKT() with
+// DPoPProver mints DPoP proof JWTs signed by a fresh keypair. Pair its JKT() with
 // WithConfirmation to mint a matching sender-constrained token, then attach
 // Proof(...) as the request's `DPoP` header so the SDK's DPoPValidator
 // accepts the request end to end. Safe for concurrent use.
 type DPoPProver struct {
-	priv   *ecdsa.PrivateKey
 	signer jose.Signer
-	pubJWK jose.JSONWebKey
 	jkt    string
 }
 
@@ -44,7 +44,24 @@ func NewDPoPProver() (*DPoPProver, error) {
 	if err != nil {
 		return nil, fmt.Errorf("atoltest: prover signer: %w", err)
 	}
-	return &DPoPProver{priv: priv, signer: signer, pubJWK: pubJWK, jkt: jkt}, nil
+	return &DPoPProver{signer: signer, jkt: jkt}, nil
+}
+
+// NewMLDSA87DPoPProver generates a prover for the strict ML-DSA-87 DPoP profile.
+func NewMLDSA87DPoPProver() (*DPoPProver, error) {
+	key, err := mldsa.GenerateKey(mldsa.MLDSA87())
+	if err != nil {
+		return nil, fmt.Errorf("atoltest: generate ML-DSA-87 prover key: %w", err)
+	}
+	public := mldsajose.EncodePublicJWK(key.PublicKey())
+	signer, err := jose.NewSigner(
+		jose.SigningKey{Algorithm: mldsajose.Algorithm, Key: mldsa87FixtureSigner{key}},
+		(&jose.SignerOptions{}).WithType("dpop+jwt").WithHeader("jwk", public),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("atoltest: ML-DSA-87 prover signer: %w", err)
+	}
+	return &DPoPProver{signer: signer, jkt: public.Thumbprint()}, nil
 }
 
 // JKT returns the RFC 7638 SHA-256 thumbprint (base64url, no padding) of the

@@ -121,10 +121,11 @@ func (x *GrantAccessRequest) GetCondition() string {
 	return ""
 }
 
-// GrantAccessResponse is returned on a successful grant. It is intentionally
-// empty: success is signaled by the absence of an error.
+// GrantAccessResponse identifies the exact subject of the effective grant.
 type GrantAccessResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The canonical tuple subject, including its type prefix.
+	Subject       string `protobuf:"bytes,1,opt,name=subject,proto3" json:"subject,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -157,6 +158,13 @@ func (x *GrantAccessResponse) ProtoReflect() protoreflect.Message {
 // Deprecated: Use GrantAccessResponse.ProtoReflect.Descriptor instead.
 func (*GrantAccessResponse) Descriptor() ([]byte, []int) {
 	return file_atol_api_v1_access_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *GrantAccessResponse) GetSubject() string {
+	if x != nil {
+		return x.Subject
+	}
+	return ""
 }
 
 // RevokeAccessRequest identifies one relationship tuple to remove.
@@ -232,10 +240,11 @@ func (x *RevokeAccessRequest) GetObject() string {
 	return ""
 }
 
-// RevokeAccessResponse is returned on a successful revoke. It is intentionally
-// empty: success is signaled by the absence of an error.
+// RevokeAccessResponse identifies the exact subjects covered by the revoke.
 type RevokeAccessResponse struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Canonical tuple subjects covered by this operation, including absent tuples.
+	Subjects      []string `protobuf:"bytes,1,rep,name=subjects,proto3" json:"subjects,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -270,6 +279,13 @@ func (*RevokeAccessResponse) Descriptor() ([]byte, []int) {
 	return file_atol_api_v1_access_proto_rawDescGZIP(), []int{3}
 }
 
+func (x *RevokeAccessResponse) GetSubjects() []string {
+	if x != nil {
+		return x.Subjects
+	}
+	return nil
+}
+
 var File_atol_api_v1_access_proto protoreflect.FileDescriptor
 
 const file_atol_api_v1_access_proto_rawDesc = "" +
@@ -280,14 +296,16 @@ const file_atol_api_v1_access_proto_rawDesc = "" +
 	"\x04user\x18\x02 \x01(\tR\x04user\x12\x1a\n" +
 	"\brelation\x18\x03 \x01(\tR\brelation\x12\x16\n" +
 	"\x06object\x18\x04 \x01(\tR\x06object\x12\x1c\n" +
-	"\tcondition\x18\x05 \x01(\tR\tcondition\"\x15\n" +
-	"\x13GrantAccessResponse\"t\n" +
+	"\tcondition\x18\x05 \x01(\tR\tcondition\"/\n" +
+	"\x13GrantAccessResponse\x12\x18\n" +
+	"\asubject\x18\x01 \x01(\tR\asubject\"t\n" +
 	"\x13RevokeAccessRequest\x12\x15\n" +
 	"\x06org_id\x18\x01 \x01(\tR\x05orgId\x12\x12\n" +
 	"\x04user\x18\x02 \x01(\tR\x04user\x12\x1a\n" +
 	"\brelation\x18\x03 \x01(\tR\brelation\x12\x16\n" +
-	"\x06object\x18\x04 \x01(\tR\x06object\"\x16\n" +
-	"\x14RevokeAccessResponse2\xb6\x01\n" +
+	"\x06object\x18\x04 \x01(\tR\x06object\"2\n" +
+	"\x14RevokeAccessResponse\x12\x1a\n" +
+	"\bsubjects\x18\x01 \x03(\tR\bsubjects2\xb6\x01\n" +
 	"\rAccessService\x12P\n" +
 	"\vGrantAccess\x12\x1f.atol.api.v1.GrantAccessRequest\x1a .atol.api.v1.GrantAccessResponse\x12S\n" +
 	"\fRevokeAccess\x12 .atol.api.v1.RevokeAccessRequest\x1a!.atol.api.v1.RevokeAccessResponseB\x95\x01\n" +

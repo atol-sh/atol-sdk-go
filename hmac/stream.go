@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	stdhmac "crypto/hmac"
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -15,7 +15,7 @@ import (
 
 const (
 	// StreamProtocol identifies the breaking streaming-HMAC wire protocol.
-	StreamProtocol = "stream-hmac-v1"
+	StreamProtocol = "stream-hmac-v2"
 	// StreamNonceBytes is the required random nonce size for each stream.
 	StreamNonceBytes = 32
 	// MaxStreamPayloadSize bounds one original Connect request message.
@@ -23,12 +23,12 @@ const (
 
 	streamFrameData  = byte(0)
 	streamFrameClose = byte(1)
-	streamMACSize    = sha256.Size
+	streamMACSize    = sha512.Size384
 	streamFixedSize  = 4 + 1 + 1 + 8 + streamMACSize + 4 + streamMACSize
 )
 
 var (
-	streamMagic        = [4]byte{'A', 'T', 'H', '1'}
+	streamMagic        = [4]byte{'A', 'T', 'H', '2'}
 	ErrStreamMalformed = errors.New("stream-hmac: malformed frame")
 	ErrStreamIntegrity = errors.New("stream-hmac: integrity check failed")
 	ErrStreamSequence  = errors.New("stream-hmac: invalid sequence")
@@ -44,10 +44,14 @@ func IsStreamingContentType(contentType string) bool {
 		strings.HasPrefix(mediaType, "application/grpc")
 }
 
-// ComputeStreamInit computes the domain-separated stream-init signature.
+// ComputeStreamInit computes the domain-separated stream-init signature. It
+// returns an empty string for a malformed API signing secret.
 func ComputeStreamInit(secret, timestamp, method, path, nonce string) string {
-	canonical := "ATOL-HMAC-SHA256\n" + StreamProtocol + "\n" + timestamp + "\n" + method + "\n" + path + "\n" + nonce
-	mac := stdhmac.New(sha256.New, []byte(secret))
+	if !validSecret(secret) {
+		return ""
+	}
+	canonical := "ATOL-HMAC-SHA384\n" + StreamProtocol + "\n" + timestamp + "\n" + method + "\n" + path + "\n" + nonce
+	mac := stdhmac.New(sha512.New384, []byte(secret))
 	_, _ = mac.Write([]byte(canonical))
 	return fmt.Sprintf("%x", mac.Sum(nil))
 }
@@ -55,12 +59,15 @@ func ComputeStreamInit(secret, timestamp, method, path, nonce string) string {
 // DeriveStreamKey derives the per-stream frame key from the API secret and
 // authenticated request metadata. nonce must be a raw URL-base64 32-byte value.
 func DeriveStreamKey(secret, timestamp, method, path, nonce string) ([]byte, error) {
+	if !validSecret(secret) {
+		return nil, errInvalidSecret
+	}
 	nonceBytes, err := base64.RawURLEncoding.DecodeString(nonce)
 	if err != nil || len(nonceBytes) != StreamNonceBytes {
 		return nil, fmt.Errorf("derive stream key: invalid nonce")
 	}
-	mac := stdhmac.New(sha256.New, []byte(secret))
-	_, _ = mac.Write([]byte("atol-stream-key/v1\x00"))
+	mac := stdhmac.New(sha512.New384, []byte(secret))
+	_, _ = mac.Write([]byte("atol-stream-key/v2\x00"))
 	_, _ = mac.Write([]byte(timestamp))
 	_, _ = mac.Write([]byte{0})
 	_, _ = mac.Write([]byte(method))
@@ -83,7 +90,7 @@ func NewStreamBody(ctx context.Context, body io.ReadCloser, key []byte) io.ReadC
 	return reader
 }
 
-// NewVerifiedStreamBody verifies and strips stream-hmac-v1 frames, exposing
+// NewVerifiedStreamBody verifies and strips stream-hmac-v2 frames, exposing
 // the original Connect envelopes to the server parser. EOF is returned only
 // after a valid authenticated close frame.
 func NewVerifiedStreamBody(body io.ReadCloser, key []byte) io.ReadCloser {
@@ -91,6 +98,9 @@ func NewVerifiedStreamBody(body io.ReadCloser, key []byte) io.ReadCloser {
 }
 
 func encodeStream(ctx context.Context, source io.Reader, target io.Writer, key []byte) error {
+	if len(key) != streamMACSize {
+		return fmt.Errorf("%w: invalid frame key length", ErrStreamMalformed)
+	}
 	var sequence uint64
 	previous := make([]byte, streamMACSize)
 	for {
@@ -155,8 +165,8 @@ func marshalStreamFrame(key []byte, kind, originalFlags byte, sequence uint64, p
 }
 
 func frameMAC(key, authenticatedFrame []byte) []byte {
-	mac := stdhmac.New(sha256.New, key)
-	_, _ = mac.Write([]byte("atol-stream-frame/v1\x00"))
+	mac := stdhmac.New(sha512.New384, key)
+	_, _ = mac.Write([]byte("atol-stream-frame/v2\x00"))
 	_, _ = mac.Write(authenticatedFrame)
 	return mac.Sum(nil)
 }
@@ -171,6 +181,9 @@ type verifiedStreamReader struct {
 }
 
 func (r *verifiedStreamReader) Read(target []byte) (int, error) {
+	if len(r.key) != streamMACSize {
+		return 0, fmt.Errorf("%w: invalid frame key length", ErrStreamMalformed)
+	}
 	for len(r.pending) == 0 {
 		if r.closed {
 			return 0, io.EOF

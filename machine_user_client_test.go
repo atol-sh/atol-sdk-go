@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/hmac"
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,7 +23,7 @@ func TestMachineUserClientCallsScopedService(t *testing.T) {
 	var methods []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		authorization := r.Header.Get("Authorization")
-		if !strings.HasPrefix(authorization, "ATOL-HMAC-SHA256 Credential=key-1,") {
+		if !strings.HasPrefix(authorization, "ATOL-HMAC-SHA384 Credential=key-1,") {
 			t.Error("request was not signed with the scoped machine key")
 		}
 		if r.Header.Get("Connect-Protocol-Version") != "1" {
@@ -40,15 +40,15 @@ func TestMachineUserClientCallsScopedService(t *testing.T) {
 			t.Errorf("read request: %v", err)
 		}
 		fields := map[string]string{}
-		for _, part := range strings.Split(strings.TrimPrefix(authorization, "ATOL-HMAC-SHA256 "), ",") {
+		for _, part := range strings.Split(strings.TrimPrefix(authorization, "ATOL-HMAC-SHA384 "), ",") {
 			key, value, ok := strings.Cut(strings.TrimSpace(part), "=")
 			if ok {
 				fields[key] = value
 			}
 		}
-		hash := sha256.Sum256(body)
-		canonical := "ATOL-HMAC-SHA256\n" + fields["Timestamp"] + "\nPOST\n" + r.URL.Path + "\n" + hex.EncodeToString(hash[:])
-		mac := hmac.New(sha256.New, []byte("secret-1"))
+		hash := sha512.Sum384(body)
+		canonical := "ATOL-HMAC-SHA384\n" + fields["Timestamp"] + "\nPOST\n" + r.URL.Path + "\n" + hex.EncodeToString(hash[:])
+		mac := hmac.New(sha512.New384, []byte(servingSecret))
 		_, _ = mac.Write([]byte(canonical))
 		if !hmac.Equal([]byte(fields["Signature"]), []byte(hex.EncodeToString(mac.Sum(nil)))) {
 			t.Error("HMAC does not cover the exact JSON request body and RPC path")
@@ -93,7 +93,7 @@ func TestMachineUserClientCallsScopedService(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	client, err := sdk.NewMachineUserClient(sdk.Config{ControlPlaneURL: server.URL, StoreID: "tenant-1", KeyID: "key-1", SecretKey: "secret-1"}, nil)
+	client, err := sdk.NewMachineUserClient(sdk.Config{ControlPlaneURL: server.URL, StoreID: "tenant-1", KeyID: "key-1", SecretKey: servingSecret}, nil)
 	if err != nil {
 		t.Fatalf("new machine user client: %v", err)
 	}
@@ -161,7 +161,7 @@ func TestMachineUserClientListsUsersUpdatedSince(t *testing.T) {
 		_, _ = w.Write([]byte(`{"users":[{"id":"user-1","orgId":"tenant-1","status":"deactivated","emailVerified":true}],"page":{"totalCount":1}}`))
 	}))
 	t.Cleanup(server.Close)
-	client, err := sdk.NewMachineUserClient(sdk.Config{ControlPlaneURL: server.URL, StoreID: "tenant-1", KeyID: "key-1", SecretKey: "secret-1"}, nil)
+	client, err := sdk.NewMachineUserClient(sdk.Config{ControlPlaneURL: server.URL, StoreID: "tenant-1", KeyID: "key-1", SecretKey: servingSecret}, nil)
 	if err != nil {
 		t.Fatalf("new machine user client: %v", err)
 	}
@@ -178,7 +178,7 @@ func TestMachineUserClientRejectsIncompleteRevocationSnapshot(t *testing.T) {
 		_, _ = w.Write([]byte(`{"revokedSessionIds":["session-1"]}`))
 	}))
 	t.Cleanup(server.Close)
-	client, err := sdk.NewMachineUserClient(sdk.Config{ControlPlaneURL: server.URL, StoreID: "tenant-1", KeyID: "key-1", SecretKey: "secret-1"}, nil)
+	client, err := sdk.NewMachineUserClient(sdk.Config{ControlPlaneURL: server.URL, StoreID: "tenant-1", KeyID: "key-1", SecretKey: servingSecret}, nil)
 	if err != nil {
 		t.Fatalf("new machine user client: %v", err)
 	}
@@ -220,7 +220,7 @@ func TestMachineRevocationsFreshAt(t *testing.T) {
 
 func TestMachineUserClientRejectsUnsafeInputAndReportsCode(t *testing.T) {
 	t.Parallel()
-	if _, err := sdk.NewMachineUserClient(sdk.Config{ControlPlaneURL: "http://api.example.com", StoreID: "t", KeyID: "k", SecretKey: "s"}, nil); err == nil {
+	if _, err := sdk.NewMachineUserClient(sdk.Config{ControlPlaneURL: "http://api.example.com", StoreID: "t", KeyID: "k", SecretKey: servingSecret}, nil); err == nil {
 		t.Fatal("non-loopback plaintext endpoint accepted")
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -228,7 +228,7 @@ func TestMachineUserClientRejectsUnsafeInputAndReportsCode(t *testing.T) {
 		_, _ = w.Write([]byte(`{"code":"already_exists","message":"private detail"}`))
 	}))
 	t.Cleanup(server.Close)
-	client, err := sdk.NewMachineUserClient(sdk.Config{ControlPlaneURL: server.URL, StoreID: "t", KeyID: "k", SecretKey: "s"}, nil)
+	client, err := sdk.NewMachineUserClient(sdk.Config{ControlPlaneURL: server.URL, StoreID: "t", KeyID: "k", SecretKey: servingSecret}, nil)
 	if err != nil {
 		t.Fatalf("new client: %v", err)
 	}

@@ -4,7 +4,9 @@ package store
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,8 +20,10 @@ import (
 const (
 	// MaxTuplePageSize is the largest bounded relationship page a store may
 	// return. Callers must continue with the returned cursor for larger scans.
-	MaxTuplePageSize  = 500
-	maxTupleCursorLen = 4096
+	MaxTuplePageSize    = 500
+	maxTupleCursorLen   = 4096
+	legacyCursorVersion = 1
+	tupleCursorVersion  = 2
 )
 
 var (
@@ -71,7 +75,7 @@ func EncodeTuplePageCursor(tenantScope string, filter model.TupleFilter, tuple m
 		return "", fmt.Errorf("%w: key does not match filter", ErrInvalidTuplePageCursor)
 	}
 	cursor := tuplePageCursor{
-		Version: 1,
+		Version: tupleCursorVersion,
 		Scope:   tuplePageScope(tenantScope, filter),
 		Key: [6]string{
 			tuple.ObjectType,
@@ -108,7 +112,18 @@ func DecodeTuplePageCursor(cursor, tenantScope string, filter model.TupleFilter)
 	if err := ensureCursorEOF(decoder); err != nil {
 		return model.Tuple{}, err
 	}
-	if decoded.Version != 1 || decoded.Scope != tuplePageScope(tenantScope, filter) {
+	var scope string
+	switch decoded.Version {
+	case legacyCursorVersion:
+		fields := tuplePageScopeFields(tenantScope, filter)
+		digest := sha256.Sum256([]byte(strings.Join(fields[:], "\x00")))
+		scope = hex.EncodeToString(digest[:])
+	case tupleCursorVersion:
+		scope = tuplePageScope(tenantScope, filter)
+	default:
+		return model.Tuple{}, ErrInvalidTuplePageCursor
+	}
+	if decoded.Scope != scope {
 		return model.Tuple{}, ErrInvalidTuplePageCursor
 	}
 	tuple := model.Tuple{
@@ -130,12 +145,23 @@ func ensureCursorEOF(decoder *json.Decoder) error {
 }
 
 func tuplePageScope(tenantScope string, filter model.TupleFilter) string {
-	value := strings.Join([]string{
+	digest := sha512.New384()
+	_, _ = io.WriteString(digest, "atol.zanzibar.tuple-page-scope.v2\x00")
+	var length [8]byte
+	for _, field := range tuplePageScopeFields(tenantScope, filter) {
+		binary.BigEndian.PutUint64(length[:], uint64(len(field)))
+		_, _ = digest.Write(length[:])
+		_, _ = io.WriteString(digest, field)
+	}
+	// Use the same 64-character field width as the legacy hex digest.
+	return base64.RawURLEncoding.EncodeToString(digest.Sum(nil))
+}
+
+func tuplePageScopeFields(tenantScope string, filter model.TupleFilter) [7]string {
+	return [7]string{
 		tenantScope, filter.ObjectType, filter.ObjectID, filter.Relation,
 		filter.UserType, filter.UserID, filter.UserRelation,
-	}, "\x00")
-	digest := sha256.Sum256([]byte(value))
-	return hex.EncodeToString(digest[:])
+	}
 }
 
 // TupleLess defines the stable full-key ordering required by TuplePageStore.

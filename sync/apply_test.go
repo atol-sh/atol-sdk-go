@@ -3,6 +3,7 @@ package sync
 import (
 	"bytes"
 	"context"
+	"crypto/sha512"
 	"errors"
 	"testing"
 	"time"
@@ -206,6 +207,29 @@ allow if data.atol.dyn == "on"
 	}
 	if !evalAllow(t, p, "off") {
 		t.Error("data overlay not visible to Evaluate without re-bootstrap")
+	}
+}
+
+func TestStrictBundleUpdateValidatesSHA512BeforeSwappingPolicy(t *testing.T) {
+	c, engine := newTestClient(t)
+	WithRequiredPolicyBundleDigest()(c)
+	archive := buildBundle(t, `package atol
+default allow := false
+allow if input.relation == "qualified"
+`)
+	update := &apiv1.PolicyBundleUpdate{PolicyBundle: archive, Version: 1}
+	if err := c.applyPolicyBundle(update); err == nil || c.lastBundleVersion != 0 {
+		t.Fatal("missing digest applied a policy update")
+	}
+	wrong := sha512.Sum512([]byte("different archive"))
+	update.PolicyBundleSha512 = wrong[:]
+	if err := c.applyPolicyBundle(update); err == nil || c.lastBundleVersion != 0 {
+		t.Fatal("mismatched digest applied a policy update")
+	}
+	valid := sha512.Sum512(archive)
+	update.PolicyBundleSha512 = valid[:]
+	if err := c.applyPolicyBundle(update); err != nil || c.lastBundleVersion != 1 || !evalAllow(t, engine, "qualified") {
+		t.Fatalf("verified bundle did not become active: %v", err)
 	}
 }
 

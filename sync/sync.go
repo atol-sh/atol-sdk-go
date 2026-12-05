@@ -19,6 +19,7 @@ import (
 
 	apiv1 "atol.sh/sdk-go/gen/go/atol/api/v1"
 	"atol.sh/sdk-go/gen/go/atol/api/v1/apiv1connect"
+	"atol.sh/sdk-go/internal/policyintegrity"
 	policyengine "atol.sh/sdk-go/policy/engine"
 	"atol.sh/sdk-go/zanzibar"
 )
@@ -35,14 +36,15 @@ type RebootstrapFunc func(ctx context.Context) (continuationToken string, err er
 // the embedded Zanzibar and policy engines. It reconnects automatically
 // with exponential backoff on disconnect.
 type Client struct {
-	controlPlaneURL string
-	orgID           string
-	httpClient      *http.Client
-	zanzibar        *zanzibar.Engine
-	policy          *policyengine.Engine
-	rebootstrap     RebootstrapFunc
-	servingGate     *TenantServingGate
-	logger          *zap.Logger
+	controlPlaneURL     string
+	orgID               string
+	httpClient          *http.Client
+	zanzibar            *zanzibar.Engine
+	policy              *policyengine.Engine
+	rebootstrap         RebootstrapFunc
+	servingGate         *TenantServingGate
+	logger              *zap.Logger
+	requireBundleDigest bool
 
 	mu                gosync.Mutex
 	continuationToken string
@@ -80,6 +82,11 @@ type Client struct {
 
 // Option configures a sync Client.
 type Option func(*Client)
+
+// WithRequiredPolicyBundleDigest requires valid SHA-512 on every bundle update.
+func WithRequiredPolicyBundleDigest() Option {
+	return func(c *Client) { c.requireBundleDigest = true }
+}
 
 // WithRebootstrap sets the callback invoked when the control plane refuses
 // the continuation token (connect.CodeFailedPrecondition: unparseable, too
@@ -276,6 +283,9 @@ func (c *Client) onRebootstrap(token string) {
 // rejected the offered token (connect.CodeFailedPrecondition: re-bootstrap
 // required), either at stream open or mid-stream.
 func (c *Client) stream(ctx context.Context) (tokenRefused bool, err error) {
+	// A fresh challenge gets its lease after the control plane replays
+	// missed state. Do not authorize from the previous lease during catch-up.
+	c.servingGate.suspendLease()
 	token := c.ContinuationToken()
 	challenge, err := newServingChallenge()
 	if err != nil {
@@ -416,7 +426,13 @@ func (c *Client) SeedPolicyData(data map[string]any) {
 }
 
 func (c *Client) applyPolicyBundle(upd *apiv1.PolicyBundleUpdate) error {
-	if upd == nil || len(upd.GetPolicyBundle()) == 0 {
+	if c.requireBundleDigest && (len(upd.GetPolicyBundle()) == 0 || upd.GetVersion() <= 0) {
+		return fmt.Errorf("policy bundle update has no archive or monotonic version")
+	}
+	if err := policyintegrity.Verify(upd.GetPolicyBundle(), upd.GetPolicyBundleSha512(), c.requireBundleDigest); err != nil {
+		return fmt.Errorf("policy bundle update: %w", err)
+	}
+	if len(upd.GetPolicyBundle()) == 0 {
 		return nil
 	}
 

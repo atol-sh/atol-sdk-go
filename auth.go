@@ -2,8 +2,10 @@ package sdk
 
 import (
 	"context"
+	"crypto/rsa"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -34,6 +36,8 @@ type TokenValidator struct {
 	jwks              *atolidentity.JWKSFetcher
 	jwksURL           string
 	machineJWKS       *atolidentity.JWKSFetcher
+	machineJWKSURL    string
+	jwksHTTPClient    *http.Client
 	machineAudience   string
 	machineKeyTimeout *time.Duration
 	issuer            string
@@ -41,6 +45,7 @@ type TokenValidator struct {
 	expectedOrgID     string // optional tenant pin for test-user tokens
 	requiredType      string // optional: when set, JWT header typ must equal this value
 	allowTestTokens   bool
+	requireMLDSA87    bool
 }
 
 // ValidatorOption configures a TokenValidator.
@@ -53,6 +58,49 @@ type ValidatorOption func(*TokenValidator)
 func WithRequiredTokenType(typ string) ValidatorOption {
 	return func(v *TokenValidator) {
 		v.requiredType = typ
+	}
+}
+
+// WithJWKSHTTPClient applies a transport policy to both ordinary and dedicated
+// machine signing-key fetches. Provide an unauthenticated client.
+func WithJWKSHTTPClient(client *http.Client) ValidatorOption {
+	return func(v *TokenValidator) {
+		v.jwksHTTPClient = client
+	}
+}
+
+// WithRequiredMLDSA87 limits Atol token verification to the CNSA 2.0 signature algorithm.
+func WithRequiredMLDSA87() ValidatorOption {
+	return func(v *TokenValidator) {
+		v.requireMLDSA87 = true
+	}
+}
+
+func (v *TokenValidator) parseJWT(rawToken string) (*gojosejwt.JSONWebToken, error) {
+	const maxJWTBytes = 24 << 10
+	if len(rawToken) > maxJWTBytes {
+		return nil, errors.New("JWT exceeds size limit")
+	}
+	algorithms := []jose.SignatureAlgorithm{atolidentity.MLDSA87}
+	if !v.requireMLDSA87 {
+		algorithms = append(algorithms, jose.RS256)
+	}
+	return gojosejwt.ParseSigned(rawToken, algorithms)
+}
+
+func validJWTSigningKey(algorithm string, signingKey jose.JSONWebKey) bool {
+	if signingKey.Use != "" && signingKey.Use != "sig" {
+		return false
+	}
+	switch algorithm {
+	case atolidentity.MLDSA87:
+		_, ok := signingKey.Key.(jose.OpaqueVerifier)
+		return ok && signingKey.Algorithm == algorithm && signingKey.KeyID != ""
+	case string(jose.RS256):
+		rsaKey, ok := signingKey.Key.(*rsa.PublicKey)
+		return ok && rsaKey.N.BitLen() >= 2048 && (signingKey.Algorithm == "" || signingKey.Algorithm == algorithm)
+	default:
+		return false
 	}
 }
 
@@ -77,13 +125,16 @@ func WithExpectedOrgID(orgID string) ValidatorOption {
 // behavior (e.g. required header typ) is configured via ValidatorOption.
 func NewTokenValidator(jwksURL, issuer, audience string, opts ...ValidatorOption) *TokenValidator {
 	v := &TokenValidator{
-		jwks:     atolidentity.NewJWKSFetcher(jwksURL),
 		jwksURL:  jwksURL,
 		issuer:   issuer,
 		audience: audience,
 	}
 	for _, o := range opts {
 		o(v)
+	}
+	v.jwks = atolidentity.NewJWKSFetcherWithClient(jwksURL, v.jwksHTTPClient, false)
+	if v.machineJWKSURL != "" {
+		v.machineJWKS = atolidentity.NewJWKSFetcherWithClient(v.machineJWKSURL, v.jwksHTTPClient, true)
 	}
 	return v
 }
@@ -93,7 +144,7 @@ func NewTokenValidator(jwksURL, issuer, audience string, opts ...ValidatorOption
 // with the JWT ID in AtolClaims.TokenID and an empty session ID. Machine JWT
 // validation alone does not authenticate or authorize a resource request.
 func (v *TokenValidator) ValidateToken(ctx context.Context, rawToken string) (*Principal, *Identity, *atolidentity.AtolClaims, string, error) {
-	tok, err := gojosejwt.ParseSigned(rawToken, []jose.SignatureAlgorithm{jose.RS256})
+	tok, err := v.parseJWT(rawToken)
 	if err != nil {
 		return nil, nil, nil, "", fmt.Errorf("parse token: %w", err)
 	}
@@ -134,8 +185,8 @@ func (v *TokenValidator) ValidateToken(ctx context.Context, rawToken string) (*P
 	if err != nil {
 		return nil, nil, nil, "", fmt.Errorf("find signing key: %w", err)
 	}
-	if len(keys) == 0 {
-		return nil, nil, nil, "", fmt.Errorf("unknown signing key: %s", kid)
+	if len(keys) != 1 || !validJWTSigningKey(hdr.Algorithm, keys[0]) {
+		return nil, nil, nil, "", errors.New("no unique signing key for token algorithm")
 	}
 
 	// Verify signature and extract claims.

@@ -4,7 +4,7 @@ Embeddable Go SDK for [Atol](https://atol.sh) -- identity + authorization. JWT v
 
 - **Repo:** `atol-sh/atol-sdk-go`
 - **Module:** `atol.sh/sdk-go` / `import sdk "atol.sh/sdk-go"`
-- **License:** Apache 2.0, Go 1.26+
+- **License:** Apache 2.0, Go 1.27.4 or later
 
 ## Output Control
 
@@ -79,7 +79,7 @@ Follow Effective Go and Google Go Style Guide. These are the project-specific ru
 ## Security
 
 - `crypto/rand` only for security values. Never `math/rand`.
-- HMAC-SHA256 for signing. `hmac.Equal()` for verification, never `==`.
+- HMAC-SHA384 for signing. Use `hmac.Equal()` for verification.
 - TLS 1.2+ minimum. Never `InsecureSkipVerify: true`.
 - Never log: API keys, secret keys, tokens, HMAC signatures, JWT payloads.
 - Validate all external input at boundaries. Bound all sizes. Check integer overflow (`internal/safeconv`).
@@ -128,7 +128,7 @@ atol-sdk-go/
 ```bash
 go test -race ./...              # All tests with race detector
 buf lint proto/                  # Lint protos
-buf generate proto/              # Regenerate gRPC stubs
+buf generate                     # Regenerate from the SDK contract snapshot
 ```
 
 ## Key Decisions
@@ -138,7 +138,7 @@ buf generate proto/              # Regenerate gRPC stubs
 | Zanzibar store | In-memory | Sub-ms checks, no I/O on hot path |
 | Policy engine | OPA + zanzibar.check() | Apache 2.0, single eval |
 | Token validation | JWKS cached | Auto-refresh, no network steady state |
-| Control plane auth | HMAC-SHA256 | Secret never transmitted |
+| Control plane auth | HMAC-SHA384 | Secret never transmitted |
 | Decision logging | Async ring buffer | Never blocks hot path |
 | Tuple persistence | Write-through | Local store immediate, sync to others |
 | Session revocation | CRL polling 30s | O(1) check, bounded staleness |

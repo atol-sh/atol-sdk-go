@@ -72,6 +72,27 @@ func TestTuplePageCursorRejectsScopeFilterAndShapeChanges(t *testing.T) {
 	}
 }
 
+func TestTuplePageCursorSHA384AndRetainedSHA256(t *testing.T) {
+	t.Parallel()
+	const historical = "eyJ2IjoxLCJzIjoiNDYyZjg4Zjg4ZDA3Y2U3OGE4MDhmYzNlZDJkOGExYjJmY2FiMDg1ODYwOTY5NzA2MTBkM2UxZmQ4YmU3YjU1ZiIsImsiOlsiZG9jdW1lbnQiLCJhIiwidmlld2VyIiwidXNlciIsImFsaWNlIiwiIl19"
+	const expected = "eyJ2IjoyLCJzIjoiaHhCSzhMRHVKV0RTUjNBaktsSlVjTEVlLTNBTVhSWEVva3NYWjhKRHk1U1hqaTg5bThrQmdxeUUxNjNYbTUxSSIsImsiOlsiZG9jdW1lbnQiLCJhIiwidmlld2VyIiwidXNlciIsImFsaWNlIiwiIl19"
+	filter := model.TupleFilter{UserType: "user", UserID: "alice"}
+	tuple := model.Tuple{ObjectType: "document", ObjectID: "a", Relation: "viewer", UserType: "user", UserID: "alice"}
+	current, err := EncodeTuplePageCursor("tenant-a", filter, tuple)
+	if err != nil || current != expected || len(current) != len(historical) {
+		t.Fatalf("encoded cursor = %q, %v, want unchanged-width v2 cursor %q", current, err, expected)
+	}
+	for _, cursor := range []string{historical, current} {
+		got, err := DecodeTuplePageCursor(cursor, "tenant-a", filter)
+		if err != nil || got != tuple {
+			t.Fatalf("decode cursor = %#v, %v, want %#v", got, err, tuple)
+		}
+		if _, err := DecodeTuplePageCursor(cursor, "tenant-b", filter); !errors.Is(err, ErrInvalidTuplePageCursor) {
+			t.Fatalf("cross-tenant cursor error = %v, want ErrInvalidTuplePageCursor", err)
+		}
+	}
+}
+
 func TestMemoryStoreReadPageRejectsInvalidLimitAndCursor(t *testing.T) {
 	t.Parallel()
 	store := NewMemoryStore()

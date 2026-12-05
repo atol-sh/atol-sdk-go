@@ -11,6 +11,7 @@ import (
 
 	apiv1 "atol.sh/sdk-go/gen/go/atol/api/v1"
 	"atol.sh/sdk-go/gen/go/atol/api/v1/apiv1connect"
+	"atol.sh/sdk-go/internal/policyintegrity"
 	policyengine "atol.sh/sdk-go/policy/engine"
 	"atol.sh/sdk-go/zanzibar"
 )
@@ -30,6 +31,15 @@ type Result struct {
 
 // Bootstrap fetches state from the control plane and loads it into the engines.
 func Bootstrap(ctx context.Context, controlPlaneURL, orgID string, httpClient *http.Client, zanzibarEngine *zanzibar.Engine, policyEngine *policyengine.Engine) (*Result, error) {
+	return bootstrap(ctx, controlPlaneURL, orgID, httpClient, zanzibarEngine, policyEngine, false)
+}
+
+// BootstrapWithPolicyBundleIntegrity requires a SHA-512 commitment for an active bundle.
+func BootstrapWithPolicyBundleIntegrity(ctx context.Context, controlPlaneURL, orgID string, httpClient *http.Client, zanzibarEngine *zanzibar.Engine, policyEngine *policyengine.Engine) (*Result, error) {
+	return bootstrap(ctx, controlPlaneURL, orgID, httpClient, zanzibarEngine, policyEngine, true)
+}
+
+func bootstrap(ctx context.Context, controlPlaneURL, orgID string, httpClient *http.Client, zanzibarEngine *zanzibar.Engine, policyEngine *policyengine.Engine, requireBundleDigest bool) (*Result, error) {
 	ctx, span := otel.Tracer("atol-sdk").Start(ctx, "sdk.Bootstrap")
 	defer span.End()
 
@@ -54,6 +64,13 @@ func Bootstrap(ctx context.Context, controlPlaneURL, orgID string, httpClient *h
 	snap := resp.Msg
 	if snap.GetTenantId() == "" {
 		return nil, fmt.Errorf("get bootstrap snapshot: canonical tenant ID is empty")
+	}
+	if requireBundleDigest && ((len(snap.GetPolicyBundle()) == 0 && snap.GetPolicyBundleVersion() != 0) ||
+		(len(snap.GetPolicyBundle()) != 0 && snap.GetPolicyBundleVersion() <= 0)) {
+		return nil, fmt.Errorf("get bootstrap snapshot: inconsistent active policy bundle state")
+	}
+	if err := policyintegrity.Verify(snap.GetPolicyBundle(), snap.GetPolicyBundleSha512(), requireBundleDigest); err != nil {
+		return nil, fmt.Errorf("get bootstrap snapshot: %w", err)
 	}
 
 	// Load authorization model.

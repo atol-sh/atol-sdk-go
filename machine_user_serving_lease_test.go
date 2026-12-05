@@ -2,7 +2,7 @@ package sdk_test
 
 import (
 	"crypto/hmac"
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -21,7 +21,7 @@ import (
 const (
 	servingTenant    = "tenant-1"
 	servingKeyID     = "key-1"
-	servingSecret    = "secret-1"
+	servingSecret    = "atol_sk_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	servingLeasePath = "/atol.api.v1.MachineUserService/GetTenantServingLease"
 	servingAsOf      = "2026-11-22T04:00:00Z"
 	servingExpires   = "2026-11-22T04:00:30Z"
@@ -202,7 +202,7 @@ func servingLeaseResponseClient(t *testing.T, response map[string]any) *sdk.Mach
 
 func verifyServingLeaseHMAC(t *testing.T, r *http.Request, body []byte) {
 	t.Helper()
-	authorization, ok := strings.CutPrefix(r.Header.Get("Authorization"), "ATOL-HMAC-SHA256 ")
+	authorization, ok := strings.CutPrefix(r.Header.Get("Authorization"), "ATOL-HMAC-SHA384 ")
 	if !ok {
 		t.Error("serving lease request did not use Atol HMAC")
 		return
@@ -214,9 +214,9 @@ func verifyServingLeaseHMAC(t *testing.T, r *http.Request, body []byte) {
 			fields[key] = value
 		}
 	}
-	hash := sha256.Sum256(body)
-	canonical := "ATOL-HMAC-SHA256\n" + fields["Timestamp"] + "\nPOST\n" + r.URL.Path + "\n" + hex.EncodeToString(hash[:])
-	mac := hmac.New(sha256.New, []byte(servingSecret))
+	hash := sha512.Sum384(body)
+	canonical := "ATOL-HMAC-SHA384\n" + fields["Timestamp"] + "\nPOST\n" + r.URL.Path + "\n" + hex.EncodeToString(hash[:])
+	mac := hmac.New(sha512.New384, []byte(servingSecret))
 	_, _ = mac.Write([]byte(canonical))
 	if fields["Credential"] != servingKeyID || fields["Timestamp"] == "" || !hmac.Equal([]byte(fields["Signature"]), []byte(hex.EncodeToString(mac.Sum(nil)))) {
 		t.Error("scoped credential did not sign the exact serving lease request")

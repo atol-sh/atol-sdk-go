@@ -41,6 +41,9 @@ type Config struct {
 	// (e.g., "https://api.example.com").
 	Audience string
 
+	// RequireMLDSA87 rejects classical user and machine token and DPoP signatures.
+	RequireMLDSA87 bool
+
 	// AllowTestTokens permits isolated test-user grant tokens only when StoreID,
 	// Issuer, and Audience are pinned and the revocation snapshot is fresh.
 	// Production resource servers must leave this false.

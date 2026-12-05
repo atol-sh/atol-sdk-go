@@ -3,7 +3,6 @@ package sdk
 import (
 	"bytes"
 	"context"
-	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -36,10 +35,10 @@ var ErrMachineTokenRejected = errors.New("machine token rejected")
 func WithMachineTokens(jwksURL, audience string) ValidatorOption {
 	return func(v *TokenValidator) {
 		if validMachineTrust(v.issuer, v.jwksURL, jwksURL, audience) {
-			v.machineJWKS = atolidentity.NewPinnedJWKSFetcher(jwksURL)
+			v.machineJWKSURL = jwksURL
 			v.machineAudience = audience
 		} else {
-			v.machineJWKS = nil
+			v.machineJWKSURL = ""
 			v.machineAudience = ""
 		}
 	}
@@ -73,7 +72,7 @@ func (v *TokenValidator) ValidateMachineToken(r *http.Request, dpop *DPoPValidat
 	if !ok || !strings.EqualFold(scheme, "DPoP") {
 		return nil, ErrMachineTokenRejected
 	}
-	token, err := gojosejwt.ParseSigned(rawToken, []jose.SignatureAlgorithm{jose.RS256})
+	token, err := v.parseJWT(rawToken)
 	if err != nil || len(token.Headers) != 1 {
 		return nil, ErrMachineTokenRejected
 	}
@@ -124,17 +123,14 @@ func (v *TokenValidator) validateMachineToken(ctx context.Context, tok *gojosejw
 		return nil, ErrMachineTokenRejected
 	}
 	signingKey := keys[0]
-	rsaKey, ok := signingKey.Key.(*rsa.PublicKey)
-	if !ok || rsaKey.N.BitLen() < 2048 ||
-		(signingKey.Algorithm != "" && signingKey.Algorithm != "RS256") ||
-		(signingKey.Use != "" && signingKey.Use != "sig") {
+	if !validJWTSigningKey(tok.Headers[0].Algorithm, signingKey) {
 		return nil, ErrMachineTokenRejected
 	}
 
 	var common gojosejwt.Claims
 	var claims atolidentity.AtolClaims
 	var fields machineClaimFields
-	if err := tok.Claims(rsaKey, &common, &claims, &fields); err != nil {
+	if err := tok.Claims(signingKey.Key, &common, &claims, &fields); err != nil {
 		return nil, ErrMachineTokenRejected
 	}
 	if !v.validMachineClaims(common, claims, fields) {

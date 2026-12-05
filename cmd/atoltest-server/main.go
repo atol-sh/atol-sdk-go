@@ -3,7 +3,7 @@
 //
 // Usage:
 //
-//	go run atol.sh/sdk-go/cmd/atoltest-server [-addr :3100]
+//	go run atol.sh/sdk-go/cmd/atoltest-server [-addr :3100] [-signing-algorithm ML-DSA-87]
 //
 // Endpoints:
 //
@@ -15,8 +15,6 @@ package main
 
 import (
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -32,44 +30,32 @@ import (
 
 func main() {
 	addr := flag.String("addr", ":3100", "listen address")
+	algorithm := flag.String("signing-algorithm", defaultSigningAlgorithm, "JWT signing algorithm (ML-DSA-87 or RS256)")
 	flag.Parse()
 
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	s, err := newServer(*algorithm)
 	if err != nil {
-		log.Fatalf("generate RSA key: %v", err)
+		log.Fatal(err)
 	}
 
-	pubDER, _ := json.Marshal(key.PublicKey)
-	hash := sha256.Sum256(pubDER)
-	kid := "atoltest-" + hex.EncodeToString(hash[:8])
+	log.Printf("atoltest-server listening on %s", *addr)
+	if err := http.ListenAndServe(*addr, s.handler()); err != nil {
+		log.Fatal(err)
+	}
+}
 
-	s := &server{key: key, kid: kid}
-
+func (s *server) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/jwks.json", s.handleJWKS)
 	mux.HandleFunc("GET /.well-known/openid-configuration", s.handleDiscovery)
 	mux.HandleFunc("POST /oauth/token", s.handleToken)
 	mux.HandleFunc("GET /health", s.handleHealth)
 
-	log.Printf("atoltest-server listening on %s", *addr)
-	if err := http.ListenAndServe(*addr, corsMiddleware(mux)); err != nil {
-		log.Fatal(err)
-	}
-}
-
-type server struct {
-	key *rsa.PrivateKey
-	kid string
+	return corsMiddleware(mux)
 }
 
 func (s *server) handleJWKS(w http.ResponseWriter, _ *http.Request) {
-	jwk := jose.JSONWebKey{
-		Key:       &s.key.PublicKey,
-		KeyID:     s.kid,
-		Algorithm: string(jose.RS256),
-		Use:       "sig",
-	}
-	writeJSON(w, http.StatusOK, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{jwk}})
+	writeJSON(w, http.StatusOK, map[string]any{"keys": []any{s.jwk}})
 }
 
 func (s *server) handleDiscovery(w http.ResponseWriter, r *http.Request) {
@@ -80,27 +66,30 @@ func (s *server) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 		"token_endpoint":                        base + "/oauth/token",
 		"jwks_uri":                              base + "/.well-known/jwks.json",
 		"userinfo_endpoint":                     base + "/userinfo",
-		"id_token_signing_alg_values_supported": []string{"RS256"},
+		"id_token_signing_alg_values_supported": []string{s.algorithm},
 		"response_types_supported":              []string{"code"},
 		"subject_types_supported":               []string{"public"},
 		"token_endpoint_auth_methods_supported": []string{"client_secret_post"},
 	})
 }
 
+type tokenRequest struct {
+	Sub      string   `json:"sub"`
+	Email    string   `json:"email"`
+	OrgID    string   `json:"org_id"`
+	Roles    []string `json:"roles"`
+	Plan     string   `json:"plan"`
+	Audience string   `json:"audience"`
+}
+
 func (s *server) handleToken(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
 		return
 	}
 
-	var req struct {
-		Sub   string   `json:"sub"`
-		Email string   `json:"email"`
-		OrgID string   `json:"org_id"`
-		Roles []string `json:"roles"`
-		Plan  string   `json:"plan"`
-	}
+	var req tokenRequest
 	if len(body) > 0 {
 		if err := json.Unmarshal(body, &req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request"})
@@ -116,17 +105,26 @@ func (s *server) handleToken(w http.ResponseWriter, r *http.Request) {
 	}
 
 	issuer := fmt.Sprintf("http://%s", r.Host)
-	token, err := s.mintToken(issuer, req.Sub, req.Email, req.OrgID, req.Roles, req.Plan)
+	accessToken, err := mintToken(s.accessSigner, issuer, req)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
 		return
 	}
 
+	idToken := accessToken
+	if s.idSigner != nil {
+		idToken, err = mintToken(s.idSigner, issuer, req)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "server_error"})
+			return
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
-		"access_token": token,
+		"access_token": accessToken,
 		"token_type":   "Bearer",
 		"expires_in":   86400,
-		"id_token":     token,
+		"id_token":     idToken,
 	})
 }
 
@@ -134,38 +132,35 @@ func (s *server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (s *server) mintToken(issuer, sub, email, orgID string, roles []string, plan string) (string, error) {
-	signer, err := jose.NewSigner(
-		jose.SigningKey{Algorithm: jose.RS256, Key: s.key},
-		(&jose.SignerOptions{}).WithHeader(jose.HeaderKey("kid"), s.kid),
-	)
-	if err != nil {
-		return "", fmt.Errorf("create signer: %w", err)
-	}
-
+func mintToken(signer jose.Signer, issuer string, req tokenRequest) (string, error) {
 	now := time.Now()
-	b := make([]byte, 16)
-	rand.Read(b)
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", fmt.Errorf("generate token ID: %w", err)
+	}
 
 	standard := gojosejwt.Claims{
 		Issuer:   issuer,
-		Subject:  sub,
+		Subject:  req.Sub,
 		IssuedAt: gojosejwt.NewNumericDate(now),
 		Expiry:   gojosejwt.NewNumericDate(now.Add(24 * time.Hour)),
-		ID:       hex.EncodeToString(b),
+		ID:       hex.EncodeToString(nonce[:]),
+	}
+	if req.Audience != "" {
+		standard.Audience = gojosejwt.Audience{req.Audience}
 	}
 
 	custom := map[string]any{
-		"email": email,
+		"email": req.Email,
 	}
-	if orgID != "" {
-		custom["atol:org_id"] = orgID
+	if req.OrgID != "" {
+		custom["atol:org_id"] = req.OrgID
 	}
-	if len(roles) > 0 {
-		custom["atol:roles"] = roles
+	if len(req.Roles) > 0 {
+		custom["atol:roles"] = req.Roles
 	}
-	if plan != "" {
-		custom["atol:plan"] = plan
+	if req.Plan != "" {
+		custom["atol:plan"] = req.Plan
 	}
 
 	return gojosejwt.Signed(signer).Claims(standard).Claims(custom).Serialize()

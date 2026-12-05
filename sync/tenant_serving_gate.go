@@ -163,6 +163,12 @@ func (g *TenantServingGate) RequireActive(tenantID string) error {
 	return nil
 }
 
+func (g *TenantServingGate) suspendLease() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.leaseExpiresAt = time.Time{}
+}
+
 func (g *TenantServingGate) requireTenantLocked(tenantID string) error {
 	if g.tenantID == "" {
 		return ErrTenantServingLeaseUnavailable

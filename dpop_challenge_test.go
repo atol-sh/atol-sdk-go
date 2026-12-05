@@ -14,7 +14,7 @@ func TestWriteDPoPChallenge_Default(t *testing.T) {
 		t.Errorf("status = %d, want 401", w.Code)
 	}
 	got := w.Header().Get("WWW-Authenticate")
-	want := `DPoP algs="ES256 ES384 ES512 PS256 RS256"`
+	want := `DPoP algs="ES256 ES384 ES512 PS256 RS256 ML-DSA-87"`
 	if got != want {
 		t.Errorf("WWW-Authenticate = %q, want %q", got, want)
 	}

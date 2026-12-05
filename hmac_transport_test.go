@@ -3,7 +3,7 @@ package sdk_test
 import (
 	"bytes"
 	"crypto/hmac"
-	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/binary"
 	"encoding/hex"
 	"io"
@@ -22,17 +22,17 @@ import (
 // the public RoundTripper and verifies every field the server's
 // AuthInterceptor reads:
 //
-//   - Authorization header has the ATOL-HMAC-SHA256 scheme with three
+//   - Authorization header has the ATOL-HMAC-SHA384 scheme with three
 //     comma-separated key=value parts (Credential, Timestamp, Signature)
 //   - Credential matches the supplied keyID
 //   - Timestamp is recent (within 5s of now -- the verifier's skew window
 //     is 5 minutes, but we want to know the transport stamps locally
 //     rather than reusing a stale value)
 //   - Signature is the HMAC of the canonical string
-//     ATOL-HMAC-SHA256\n<ts>\n<method>\n<path>\n<sha256(body)>
+//     ATOL-HMAC-SHA384\n<ts>\n<method>\n<path>\n<sha384(body)>
 func TestNewHMACTransport_SignsCanonicalEnvelope(t *testing.T) {
 	const keyID = "atol_kid_test123"
-	const secret = "test-secret-do-not-use"
+	const secret = "atol_sk_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	const path = "/atol.api.v1.OrgService/ListOrgs"
 	body := []byte(`{"limit":10}`)
 
@@ -53,10 +53,10 @@ func TestNewHMACTransport_SignsCanonicalEnvelope(t *testing.T) {
 	}
 
 	auth := captured.Header.Get("Authorization")
-	if !strings.HasPrefix(auth, "ATOL-HMAC-SHA256 ") {
-		t.Fatalf("Authorization scheme = %q, want ATOL-HMAC-SHA256 prefix", auth)
+	if !strings.HasPrefix(auth, "ATOL-HMAC-SHA384 ") {
+		t.Fatalf("Authorization scheme = %q, want ATOL-HMAC-SHA384 prefix", auth)
 	}
-	parts := splitHMAC(strings.TrimPrefix(auth, "ATOL-HMAC-SHA256 "))
+	parts := splitHMAC(strings.TrimPrefix(auth, "ATOL-HMAC-SHA384 "))
 	if parts["Credential"] != keyID {
 		t.Errorf("Credential = %q, want %q", parts["Credential"], keyID)
 	}
@@ -70,7 +70,7 @@ func TestNewHMACTransport_SignsCanonicalEnvelope(t *testing.T) {
 
 	// Recompute the signature locally and compare. Body hash is the SHA256
 	// hex of the body bytes (matches internal/auth/hmac.go::ComputeHMAC).
-	bodyHash := sha256Hex(body)
+	bodyHash := sha384Hex(body)
 	wantSig := computeWantSig(secret, parts["Timestamp"], http.MethodPost, path, bodyHash)
 	if !hmac.Equal([]byte(parts["Signature"]), []byte(wantSig)) {
 		t.Errorf("Signature mismatch:\n  got:  %s\n  want: %s", parts["Signature"], wantSig)
@@ -78,11 +78,11 @@ func TestNewHMACTransport_SignsCanonicalEnvelope(t *testing.T) {
 }
 
 // TestNewHMACTransport_StreamingUsesAuthenticatedFrames verifies the breaking
-// stream-hmac-v1 boundary: the init request is signed with a random nonce and
+// stream-hmac-v2 boundary: the init request is signed with a random nonce and
 // the body unwraps to the original Connect envelope only with the derived key.
 func TestNewHMACTransport_StreamingUsesAuthenticatedFrames(t *testing.T) {
 	const path = "/atol.api.v1.DPAgentService/StreamMutations"
-	const secret = "secret"
+	const secret = "atol_sk_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	originalBody := connectEnvelope(0, []byte("message"))
 
 	cases := []struct{ name, contentType string }{
@@ -108,7 +108,7 @@ func TestNewHMACTransport_StreamingUsesAuthenticatedFrames(t *testing.T) {
 				t.Fatalf("client.Do: %v", err)
 			}
 
-			parts := splitHMAC(strings.TrimPrefix(capturedHeader.Get("Authorization"), "ATOL-HMAC-SHA256 "))
+			parts := splitHMAC(strings.TrimPrefix(capturedHeader.Get("Authorization"), "ATOL-HMAC-SHA384 "))
 			if parts["Protocol"] != sdkhmac.StreamProtocol || parts["Nonce"] == "" {
 				t.Fatalf("stream header = %v", parts)
 			}
@@ -139,11 +139,32 @@ func connectEnvelope(flags byte, payload []byte) []byte {
 	return frame
 }
 
+func TestNewHMACTransportRejectsMalformedSecretsBeforeNetwork(t *testing.T) {
+	for _, contentType := range []string{"application/json", "application/connect+proto"} {
+		t.Run(contentType, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+				t.Error("transport sent a request using an invalid secret")
+			}))
+			defer server.Close()
+			client := &http.Client{Transport: atol.NewHMACTransport("kid", "short", nil)}
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL, strings.NewReader("request"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", contentType)
+			if resp, err := client.Do(req); err == nil {
+				resp.Body.Close()
+				t.Fatal("transport accepted a malformed secret")
+			}
+		})
+	}
+}
+
 // TestNewHMACTransport_NilBaseUsesDefault pins the documented default --
 // callers may pass nil for the base RoundTripper and expect
 // http.DefaultTransport to be used.
 func TestNewHMACTransport_NilBaseUsesDefault(t *testing.T) {
-	rt := atol.NewHMACTransport("kid", "secret", nil)
+	rt := atol.NewHMACTransport("kid", "atol_sk_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil)
 	if rt == nil {
 		t.Fatal("NewHMACTransport returned nil")
 	}
@@ -169,7 +190,7 @@ func TestNewHMACTransport_BodyPreserved(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := &http.Client{Transport: atol.NewHMACTransport("kid", "secret", nil)}
+	client := &http.Client{Transport: atol.NewHMACTransport("kid", "atol_sk_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", nil)}
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	if _, err := client.Do(req); err != nil {
@@ -197,13 +218,13 @@ func splitHMAC(s string) map[string]string {
 }
 
 func computeWantSig(secret, ts, method, path, bodyHash string) string {
-	stringToSign := "ATOL-HMAC-SHA256\n" + ts + "\n" + method + "\n" + path + "\n" + bodyHash
-	mac := hmac.New(sha256.New, []byte(secret))
+	stringToSign := "ATOL-HMAC-SHA384\n" + ts + "\n" + method + "\n" + path + "\n" + bodyHash
+	mac := hmac.New(sha512.New384, []byte(secret))
 	mac.Write([]byte(stringToSign))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func sha256Hex(b []byte) string {
-	h := sha256.Sum256(b)
+func sha384Hex(b []byte) string {
+	h := sha512.Sum384(b)
 	return hex.EncodeToString(h[:])
 }

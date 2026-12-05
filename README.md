@@ -465,13 +465,22 @@ with `sdk.MachinePrincipalFromContext`. `TokenID` identifies the access token
 and `ClientID` identifies the current API key. When replacing a key, update the
 application's allowlist to the new client ID.
 
-The resource verifies `Authorization: DPoP` and an ES256 proof with `ath`
-for each request. Set `MachineResourceOrigin` to the public HTTPS origin and
+The resource verifies `Authorization: DPoP` and a proof with `ath` for each
+request. Enable `RequireMLDSA87` to enforce ML-DSA-87. Set
+`MachineResourceOrigin` to the public HTTPS origin and
 preserve the request path through proxies. The machine proof verifier uses the
 configured origin and ignores forwarded host and scheme headers. Replay
 enforcement must use one atomic backend shared by all verifier replicas. For a
 deployment with exactly one verifier, opt into
 `sdk.NewSingleVerifierReplayGuard()` explicitly.
+
+Machine replay keys use the `machine_dpop:v2:` namespace and a full SHA-384
+commitment. Validate that the shared guard accepts the 80-character key.
+During the CNSA cutover, close the affected resource routes, stop all old
+verifiers and wait until their final proofs and reservations expire before
+opening the routes on the upgraded replicas. Account for verifier clock
+differences. At the default tolerance an old reservation expires at most
+120 seconds after it was accepted on that verifier's clock.
 
 Direct `TokenValidator.ValidateToken` with `sdk.WithMachineTokens` only verifies
 the JWT claim profile. The machine token ID is in `AtolClaims.TokenID`. A
@@ -512,9 +521,20 @@ to the control plane without blocking the request.
 ## Zero-knowledge encryption
 
 The `encryption` package derives a Key Encryption Key from a user password
-(Argon2id over an HKDF-SHA256 salt bound to the user and client) and wraps or
+(Argon2id over an HKDF-SHA384 salt bound to the user and client) and wraps or
 unwraps a Data Encryption Key with AES-256-GCM. The password and DEK never
-leave the process; only the wrapped DEK is stored.
+leave the process; only the wrapped DEK is stored. New wraps use a
+`v2.` envelope with a 32-byte KEK and authenticated AES-256-GCM metadata.
+For an unversioned historical wrapper, use
+`DeriveLegacyKEK(password, userID, clientID, encryption.LegacyAtolKey)`
+for a wrapper from Atol or `encryption.LegacyGoSDKKey` for one written by
+the old Go SDK. Both historical producers used different salt derivations.
+Go's FIPS-only HKDF rejects the original issuer profile's fixed 11-byte
+input. Rewrap those records through the qualified legacy-reading migration
+before requiring FIPS-only execution on that flow. The ciphertext reader
+accepts the historical nonce-prefixed AES-GCM envelope with its original KEK.
+`UnwrapDEK` handles both original encodings. Keep the existing DEK bytes
+when rewrapping to v2.
 
 ```go
 kek, err := encryption.DeriveKEK(password, userID, clientID)
@@ -681,6 +701,16 @@ func TestHTTPHandler(t *testing.T) {
 
 Token options: `WithSubject`, `WithEmail`, `WithOrgID`, `WithRoles`, `WithPlan`, `WithAuthMethod`, `WithMFA`, `WithIdentity`, `WithTrustDomain`, `WithAudience`, `WithExpiry`, `WithJTI`, `WithAuthTime`.
 
+For strict CNSA tests, use `atoltest.NewCNSATokenFactory(t)` and
+`atoltest.NewMLDSA87DPoPProver()`. The factory signs ordinary and machine
+`at+jwt` tokens with separate pure ML-DSA-87 keys and serves their public
+RFC 9964 JWKs at separate endpoints. Pass the prover's `JKT()` to
+`WithConfirmation` or `MintMachineToken`, and enable
+`WithRequiredMLDSA87()` and `WithRequiredMLDSA87Proofs()` on the validators
+under test. Use an explicit replay guard when verifying machine DPoP.
+The fixtures exercise token and proof verification over loopback. Configure
+controlled TLS separately in tests that need to exercise the TLS profile.
+
 ### Test auth middleware
 
 For handler tests that don't need real JWT validation, inject a principal directly:
@@ -723,25 +753,37 @@ token := tf.MintToken(atoltest.WithSubject("shared-user"))
 
 ### E2E tests (Cypress / browser)
 
-For browser-based E2E tests that need an HTTP token endpoint, use `MockOIDCServer`:
+For browser-based E2E tests that need an HTTP token endpoint, use
+`NewMockOIDCServer`. It generates separate ML-DSA-87 keys for ordinary and
+machine tokens. Tests mint machine tokens through `srv.TokenFactory()`.
 
 ```go
-func TestMain(m *testing.M) {
+func TestLogin(t *testing.T) {
     srv := atoltest.NewMockOIDCServer(t)
     // srv.URL() → "http://127.0.0.1:<port>"
     // Endpoints:
-    //   POST /oauth/token          — mint a JWT
-    //   GET  /.well-known/jwks.json — public key set
+    //   POST /oauth/token — mint separate access and ID tokens
+    //   GET  /.well-known/jwks.json — ordinary public key set
+    //   GET  /.well-known/machine-jwks.json — machine public key set
     //   GET  /.well-known/openid-configuration
     //   GET  /health
 }
 ```
 
-Or run the standalone server as a drop-in replacement for a mock-auth service:
+Set `audience` in the token request to exercise the SDK audience check. Use
+`NewClassicalMockOIDCServer(t)` for a fixture that requires RS256.
+
+The standalone server uses ML-DSA-87 by default. It advertises that
+algorithm, serves an AKP public JWK, and returns separate access and ID
+tokens. The access token has type `at+jwt`. Set `audience` in the request
+to exercise the SDK's audience check.
 
 ```bash
 go run atol.sh/sdk-go/cmd/atoltest-server -addr :3100
 ```
+
+For a fixture that requires the classical JWT format, run with
+`-signing-algorithm RS256`.
 
 Your Cypress tests can then fetch tokens via HTTP:
 
@@ -767,11 +809,93 @@ cy.request({
 | `WithTestAudience(aud)` | Require JWT audience validation |
 | `WithTokenFactory(tf)` | Share a JWKS across multiple engines |
 
+## CNSA 2.0 token and proof signatures
+
+JWT verification accepts RFC 9964 ML-DSA-87 with AKP public keys.
+Set `Config.RequireMLDSA87` to enforce the algorithm for user and
+machine JWTs and for presented DPoP proofs. Direct users of
+`NewTokenValidator` and `NewDPoPValidator` can apply
+`WithRequiredMLDSA87()` and `WithRequiredMLDSA87Proofs()`,
+respectively. Require DPoP separately where bearer tokens are
+disallowed. A machine JWT uses its separate configured JWKS and
+still requires its bound proof and route authorization.
+
+For a native client, supply an ML-DSA-87 key to
+`NewMLDSA87DPoPSigner` to mint RFC 9449 proofs. Use the same key
+for token acquisition and protected requests and bind resource
+proofs to the access token. Protect the private key for the life
+of the token and keep replay enforcement shared across replicas.
+`NewMachineTokenClient` accepts new `atol_msk2_` secrets and previously
+enrolled `atol_msk_` secrets. Both use ML-DSA-87 proofs when minting.
+The signer lowercases DNS hosts, omits default ports, and excludes the
+query and fragment from the proof endpoint. The path keeps its original
+case. This matches Atol's canonical management proof endpoint for valid
+management routes.
+RFC-mandated `ath` and the JWK thumbprint use SHA-256. Each compact
+JWT is limited to 24 KiB. Qualify the aggregate request-header
+budget at every proxy and resource server.
+
+New Zanzibar keyset cursors use a full SHA-384 scope commitment and preserve
+the existing cursor size. The upgraded store can resume historical SHA-256
+cursors under their original tenant, filter and key checks. Use the updated
+Go SDK in the control-plane build and any other process that shares durable
+tuple maintenance checkpoints before starting new scans.
+
+`email.SubjectSHA384` derives a versioned `em2_` identifier from the full
+domain-separated SHA-384 digest of the canonical email address. Hosted
+grant and revoke calls mirror the exact subjects returned by the control
+plane, including retained `em_` subjects where applicable. Local-only raw
+grants write `email:em2_...`. For local checks, use the encoded subject or
+a user linked to it. Raw revocation covers both formats. Treat both
+identifiers as pseudonymous user data.
+
+When the mutation client opens a new stream it suspends the previous tenant
+serving lease. Use a control plane that sends the fresh challenge-bound lease
+after replaying missed mutations and sending current policy and model state.
+Embedded authorization requires that fresh lease during reconnect.
+
+## CNSA 2.0 transport
+
+Use `WithCNSATLS(caPEM, crlsPEM)` with `sdk.New` for a controlled deployment
+whose Atol endpoints support TLS 1.3, ML-KEM-1024, TLS_AES_256_GCM_SHA384 and
+ML-DSA-87 server authentication. Supply only its private CA certificates and
+current complete CRLs signed by the issuing CAs. The SDK applies the policy
+to control-plane and JWKS requests. Pass `sdk.NewCNSAHTTPClient(caPEM,
+crlsPEM)` to a separately constructed service client via its HTTP client
+argument. Handle the returned configuration error before making requests.
+
+The controlled SDK profile also requires a valid SHA-512 commitment before
+loading an active policy bundle at bootstrap or from live sync. It tests the
+exact received archive bytes. The control plane must advertise the current
+bundle contract before the SDK connects through this profile.
+
+The client rejects unexpected negotiated algorithms, bad hostnames and
+unverified certificate status before sending HTTP. It disables redirects,
+proxy use and TLS resumption. Go sets the ClientHello cipher and signature
+ordering, and Go 1.27 omits ML-DSA from its separate certificate-signature
+preference extension. Qualify it with a server that selects the required
+algorithms, such as the rustls edge, and reload trust material before CRLs
+expire. Connections, including running streams, reach their deadline when
+the verified certificate chain or CRL expires, or when a scheduled CRL in
+the pinned bundle becomes current. The public Atol endpoints use the
+public web TLS policy. See the Atol deployment guide for controlled TLS
+listener and origin configuration.
+
 ## Requirements
 
-- Go 1.26+
+- Go 1.27.4+
 - [Atol account](https://atol.sh) (15-day free trial)
 
 ## License
 
 Apache 2.0
+
+
+### CNSA request authentication
+
+The API key transport signs unary requests with `ATOL-HMAC-SHA384` and
+uses `stream-hmac-v2` for authenticated streams. Configure the complete
+issued `atol_sk_` secret, including all 64 lowercase hexadecimal
+characters. A malformed secret fails before the transport sends a request.
+Upgrade the SDK and Atol endpoints together. Drain open streams before
+switching the origin.

@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"connectrpc.com/connect"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 
+	"atol.sh/sdk-go/email"
 	apiv1 "atol.sh/sdk-go/gen/go/atol/api/v1"
 	"atol.sh/sdk-go/gen/go/atol/api/v1/apiv1connect"
 	"atol.sh/sdk-go/zanzibar"
@@ -68,7 +70,7 @@ type remoteTupleWriter struct {
 }
 
 func (w *remoteTupleWriter) grant(ctx context.Context, user, relation, object string) error {
-	_, err := w.client.GrantAccess(ctx, connect.NewRequest(&apiv1.GrantAccessRequest{
+	response, err := w.client.GrantAccess(ctx, connect.NewRequest(&apiv1.GrantAccessRequest{
 		OrgId:    w.storeID,
 		User:     user,
 		Relation: relation,
@@ -77,14 +79,22 @@ func (w *remoteTupleWriter) grant(ctx context.Context, user, relation, object st
 	if err != nil {
 		return fmt.Errorf("grant access: %w", err)
 	}
-	if err := w.zEngine.WriteRawTuple(ctx, user, relation, object); err != nil {
-		return fmt.Errorf("remote grant succeeded but local mirror failed for %s#%s@%s: %w", object, relation, user, err)
+	subject := response.Msg.GetSubject()
+	if subject == "" {
+		if _, rawEmail := rawEmailGrantTarget(user); rawEmail {
+			// Older servers expose the exact hash only through their tuple stream.
+			return nil
+		}
+		subject = user
+	}
+	if err := w.zEngine.WriteRawTuple(ctx, subject, relation, object); err != nil {
+		return fmt.Errorf("remote grant succeeded but local mirror failed for %s#%s@%s: %w", object, relation, subject, err)
 	}
 	return nil
 }
 
 func (w *remoteTupleWriter) revoke(ctx context.Context, user, relation, object string) error {
-	_, err := w.client.RevokeAccess(ctx, connect.NewRequest(&apiv1.RevokeAccessRequest{
+	response, err := w.client.RevokeAccess(ctx, connect.NewRequest(&apiv1.RevokeAccessRequest{
 		OrgId:    w.storeID,
 		User:     user,
 		Relation: relation,
@@ -92,12 +102,22 @@ func (w *remoteTupleWriter) revoke(ctx context.Context, user, relation, object s
 	}))
 	if err != nil {
 		if isLastHolderError(err) {
-			return fmt.Errorf("revoke %s#%s@%s: %w", object, relation, user, ErrLastHolder)
+			return fmt.Errorf("revoke %s#%s: %w", object, relation, ErrLastHolder)
 		}
 		return fmt.Errorf("revoke access: %w", err)
 	}
-	if err := w.zEngine.DeleteRawTuple(ctx, user, relation, object); err != nil {
-		return fmt.Errorf("remote revoke succeeded but local mirror failed for %s#%s@%s: %w", object, relation, user, err)
+	subjects := response.Msg.GetSubjects()
+	_, rawEmail := rawEmailGrantTarget(user)
+	if len(subjects) == 0 {
+		subjects = []string{user}
+	} else if rawEmail {
+		// A predecessor may have mirrored the literal input locally.
+		subjects = append(append([]string(nil), subjects...), user)
+	}
+	for _, subject := range subjects {
+		if err := w.zEngine.DeleteRawTuple(ctx, subject, relation, object); err != nil {
+			return fmt.Errorf("remote revoke succeeded but local mirror failed for %s#%s@%s: %w", object, relation, subject, err)
+		}
 	}
 	return nil
 }
@@ -109,6 +129,13 @@ type localTupleWriter struct {
 }
 
 func (w *localTupleWriter) grant(ctx context.Context, user, relation, object string) error {
+	if raw, ok := rawEmailGrantTarget(user); ok {
+		id, err := email.SubjectSHA384(raw)
+		if err != nil {
+			return err
+		}
+		user = "email:" + id
+	}
 	if err := w.zEngine.WriteRawTuple(ctx, user, relation, object); err != nil {
 		return fmt.Errorf("local grant: %w", err)
 	}
@@ -116,8 +143,27 @@ func (w *localTupleWriter) grant(ctx context.Context, user, relation, object str
 }
 
 func (w *localTupleWriter) revoke(ctx context.Context, user, relation, object string) error {
-	if err := w.zEngine.DeleteRawTuple(ctx, user, relation, object); err != nil {
-		return fmt.Errorf("local revoke: %w", err)
+	subjects := []string{user}
+	if raw, ok := rawEmailGrantTarget(user); ok {
+		current, err := email.SubjectSHA384(raw)
+		if err != nil {
+			return err
+		}
+		retained, err := email.Subject(raw)
+		if err != nil {
+			return err
+		}
+		subjects = []string{"email:" + current, "email:" + retained, user}
+	}
+	for _, subject := range subjects {
+		if err := w.zEngine.DeleteRawTuple(ctx, subject, relation, object); err != nil {
+			return fmt.Errorf("local revoke: %w", err)
+		}
 	}
 	return nil
+}
+
+func rawEmailGrantTarget(subject string) (string, bool) {
+	address, emailType := strings.CutPrefix(subject, "email:")
+	return address, emailType && strings.Contains(address, "@")
 }

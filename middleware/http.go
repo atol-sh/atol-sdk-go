@@ -35,7 +35,7 @@ func httpMiddleware(engine *sdk.Atol, routes map[MachineRoute]MachinePolicy, rpc
 			if engine.RequireDPoP() && !strings.EqualFold(scheme, "DPoP") {
 				// The resource server demands DPoP but the client presented a
 				// bare Bearer -- emit an RFC 9449 section 7.1 challenge.
-				sdk.WriteDPoPChallenge(w, nil)
+				engine.DPoPValidator().WriteChallenge(w, false)
 				return
 			}
 
@@ -87,7 +87,7 @@ func httpMiddleware(engine *sdk.Atol, routes map[MachineRoute]MachinePolicy, rpc
 			if boundJKT == "" && strings.EqualFold(scheme, "DPoP") {
 				// A proof signed by any key cannot sender-constrain an
 				// access token that lacks its matching cnf.jkt claim.
-				sdk.WriteDPoPChallenge(w, nil, sdk.WithInvalidProofError())
+				engine.DPoPValidator().WriteChallenge(w, false, sdk.WithInvalidProofError())
 				return
 			}
 			dpopOK := false
@@ -98,7 +98,7 @@ func httpMiddleware(engine *sdk.Atol, routes map[MachineRoute]MachinePolicy, rpc
 				if _, derr := engine.DPoPValidator().Validate(r, boundJKT, token); derr != nil {
 					// RFC 9449 section 7.1 challenge; never echo derr on the
 					// wire (it embeds request/timing internals).
-					sdk.WriteDPoPChallenge(w, nil, sdk.WithInvalidProofError())
+					engine.DPoPValidator().WriteChallenge(w, false, sdk.WithInvalidProofError())
 					return
 				}
 				dpopOK = true

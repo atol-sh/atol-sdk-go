@@ -17,19 +17,35 @@ import (
 
 func TestValidateMachineTokenBindsClientAndProof(t *testing.T) {
 	t.Parallel()
-	factory := NewMachineTokenFactory(t)
+
+	t.Run("compatibility", func(t *testing.T) {
+		t.Parallel()
+		verifyMachineTokenBindings(t, NewMachineTokenFactory(t), NewDPoPProver, nil, nil)
+	})
+	t.Run("ML-DSA-87", func(t *testing.T) {
+		t.Parallel()
+		verifyMachineTokenBindings(t, NewCNSATokenFactory(t), NewMLDSA87DPoPProver,
+			[]sdk.ValidatorOption{sdk.WithRequiredMLDSA87()}, []sdk.DPoPValidatorOption{sdk.WithRequiredMLDSA87Proofs()})
+	})
+}
+
+func verifyMachineTokenBindings(t *testing.T, factory *TokenFactory, newProver func() (*DPoPProver, error),
+	tokenOptions []sdk.ValidatorOption, proofOptions []sdk.DPoPValidatorOption,
+) {
+	t.Helper()
+
 	validator := sdk.NewTokenValidator(factory.JWKSUrl(), factory.Issuer(), machineAudience,
-		sdk.WithExpectedOrgID(machineOrgID), sdk.WithMachineTokens(factory.MachineJWKSUrl(), machineAudience))
-	prover, err := NewDPoPProver()
+		append(tokenOptions, sdk.WithExpectedOrgID(machineOrgID), sdk.WithMachineTokens(factory.MachineJWKSUrl(), machineAudience))...)
+	prover, err := newProver()
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := NewDPoPProver()
+	other, err := newProver()
 	if err != nil {
 		t.Fatal(err)
 	}
 	guard := sdk.NewSingleVerifierReplayGuard()
-	dpop := sdk.NewDPoPValidator(sdk.WithReplayGuard(guard))
+	dpop := sdk.NewDPoPValidator(append(proofOptions, sdk.WithReplayGuard(guard))...)
 	const origin = "https://api.example.com"
 	token := factory.MintMachineToken(machineClientID, machineOrgID, machineAudience, prover.JKT(), WithJTI("one"))
 	secondToken := factory.MintMachineToken(machineClientID, machineOrgID, machineAudience, prover.JKT(), WithJTI("two"))
@@ -82,11 +98,24 @@ func TestValidateMachineTokenBindsClientAndProof(t *testing.T) {
 	if _, err := validator.ValidateMachineToken(req, dpop, origin, machineClientID); !errors.Is(err, sdk.ErrDPoPReplay) {
 		t.Errorf("reused request returned %v, want replay error", err)
 	}
-	secondVerifier := sdk.NewDPoPValidator(sdk.WithReplayGuard(guard))
+	secondVerifier := sdk.NewDPoPValidator(append(proofOptions, sdk.WithReplayGuard(guard))...)
 	if _, err := validator.ValidateMachineToken(req.Clone(t.Context()), secondVerifier, origin, machineClientID); !errors.Is(err, sdk.ErrDPoPReplay) {
 		t.Errorf("reused proof on a second request and verifier returned %v, want replay error", err)
 	}
 
+}
+
+func TestCNSATokenFactoryValidatesOrdinaryUserToken(t *testing.T) {
+	t.Parallel()
+
+	factory := NewCNSATokenFactory(t)
+	validator := sdk.NewTokenValidator(factory.JWKSUrl(), factory.Issuer(), "ordinary-api",
+		sdk.WithRequiredMLDSA87(), sdk.WithRequiredTokenType("at+jwt"))
+	token := factory.MintToken(WithSubject("test-user"), WithAudience("ordinary-api"))
+	user, _, claims, _, err := validator.ValidateToken(t.Context(), token)
+	if err != nil || user == nil || user.UserID != "test-user" || claims == nil || claims.Machine {
+		t.Fatalf("ordinary token returned user=%t, claims=%t, error=%v", user != nil, claims != nil, err)
+	}
 }
 
 func TestMachineTokenFailFast(t *testing.T) {
@@ -105,7 +134,7 @@ func TestMachineTokenFailFast(t *testing.T) {
 			canceled <- struct{}{}
 			return
 		}
-		key := jose.JSONWebKey{Key: &factory.tokenSigningKey.privateKey.PublicKey, KeyID: factory.tokenSigningKey.kid}
+		key := factory.public.(jose.JSONWebKey)
 		if err := json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{key}}); err != nil {
 			t.Error(err)
 		}

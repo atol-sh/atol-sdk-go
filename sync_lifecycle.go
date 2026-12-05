@@ -108,6 +108,10 @@ func (a *Atol) Bootstrap(ctx context.Context) error {
 
 	// Start live sync to receive real-time mutations from the control plane.
 	if !a.config.DisableSync {
+		options := []atolsync.Option{atolsync.WithRebootstrap(a.rebootstrap), atolsync.WithTenantServingGate(a.servingGate)}
+		if a.requireBundleDigest {
+			options = append(options, atolsync.WithRequiredPolicyBundleDigest())
+		}
 		client := atolsync.NewClient(
 			a.config.ControlPlaneURL,
 			result.TenantID,
@@ -116,8 +120,7 @@ func (a *Atol) Bootstrap(ctx context.Context) error {
 			a.zanzibar,
 			a.policy,
 			a.logger.Named("sync"),
-			atolsync.WithRebootstrap(a.rebootstrap),
-			atolsync.WithTenantServingGate(a.servingGate),
+			options...,
 		)
 		// Seed the bootstrap dynamic-data overlay so a later bundle swap does
 		// not wipe it (ADR 0022). Must precede Run.
@@ -140,7 +143,11 @@ func (a *Atol) Bootstrap(ctx context.Context) error {
 // from the control plane, loads it into the embedded engines, and runs all
 // registered materializers.
 func (a *Atol) bootstrapLoad(ctx context.Context) (*bootstrap.Result, error) {
-	result, err := bootstrap.Bootstrap(ctx, a.config.ControlPlaneURL, a.config.StoreID, a.httpClient, a.zanzibar, a.policy)
+	load := bootstrap.Bootstrap
+	if a.requireBundleDigest {
+		load = bootstrap.BootstrapWithPolicyBundleIntegrity
+	}
+	result, err := load(ctx, a.config.ControlPlaneURL, a.config.StoreID, a.httpClient, a.zanzibar, a.policy)
 	if err != nil {
 		return nil, fmt.Errorf("bootstrap: %w", err)
 	}

@@ -41,7 +41,7 @@ jobs:
             --allowed_licenses=Apache-2.0,MIT,BSD-2-Clause,BSD-3-Clause,BSD-2-Clause-FreeBSD,BSD-2-Clause-Views,ISC,Unicode-3.0,CDLA-Permissive-2.0,Zlib
 
   proto:
-    name: Proto stubs in sync with BSR
+    name: Proto stubs in sync with the SDK contract
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -59,13 +59,13 @@ jobs:
           go install google.golang.org/protobuf/cmd/protoc-gen-go@"$(go list -m -f '{{.Version}}' google.golang.org/protobuf)"
           go install connectrpc.com/connect/cmd/protoc-gen-connect-go@"$(go list -m -f '{{.Version}}' connectrpc.com/connect)"
 
-      - name: Regenerate from buf.build/atol-sh/atol-protos
+      - name: Regenerate from the checked-in SDK contract
         run: buf generate
 
       - name: Fail if gen/ is out of sync
         run: |
           if ! git diff --exit-code -- gen/; then
-            echo "::error::gen/ is out of sync with buf.build/atol-sh/atol-protos. Run 'buf generate' and commit the result." >&2
+            echo "::error::gen/ is out of sync with the SDK contract. Run 'buf generate' and commit the result." >&2
             exit 1
           fi
 

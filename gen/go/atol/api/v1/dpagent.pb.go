@@ -615,9 +615,11 @@ type GetBootstrapSnapshotResponse struct {
 	AuthorizationModelRevision int64 `protobuf:"varint,8,opt,name=authorization_model_revision,json=authorizationModelRevision,proto3" json:"authorization_model_revision,omitempty"`
 	// Canonical tenant ID authorized by the server. The request org_id may be
 	// either this ID or a slug; clients must key tenant-local caches by this ID.
-	TenantId      string `protobuf:"bytes,9,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	TenantId string `protobuf:"bytes,9,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	// Raw SHA-512 of policy_bundle. Empty when there is no active bundle.
+	PolicyBundleSha512 []byte `protobuf:"bytes,10,opt,name=policy_bundle_sha512,json=policyBundleSha512,proto3" json:"policy_bundle_sha512,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *GetBootstrapSnapshotResponse) Reset() {
@@ -711,6 +713,13 @@ func (x *GetBootstrapSnapshotResponse) GetTenantId() string {
 		return x.TenantId
 	}
 	return ""
+}
+
+func (x *GetBootstrapSnapshotResponse) GetPolicyBundleSha512() []byte {
+	if x != nil {
+		return x.PolicyBundleSha512
+	}
+	return nil
 }
 
 // Tuple is an authorization relationship triple: `user` has `relation` on
@@ -1418,9 +1427,11 @@ type PolicyBundleUpdate struct {
 	// The new policy bundle as a gzip-compressed tar archive.
 	PolicyBundle []byte `protobuf:"bytes,1,opt,name=policy_bundle,json=policyBundle,proto3" json:"policy_bundle,omitempty"`
 	// New bundle version (monotonically increasing).
-	Version       int32 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Version int32 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	// Raw SHA-512 of policy_bundle.
+	PolicyBundleSha512 []byte `protobuf:"bytes,3,opt,name=policy_bundle_sha512,json=policyBundleSha512,proto3" json:"policy_bundle_sha512,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *PolicyBundleUpdate) Reset() {
@@ -1465,6 +1476,13 @@ func (x *PolicyBundleUpdate) GetVersion() int32 {
 		return x.Version
 	}
 	return 0
+}
+
+func (x *PolicyBundleUpdate) GetPolicyBundleSha512() []byte {
+	if x != nil {
+		return x.PolicyBundleSha512
+	}
+	return nil
 }
 
 // PolicyDataUpdate indicates policy data was changed at a specific path.
@@ -1683,7 +1701,7 @@ const file_atol_api_v1_dpagent_proto_rawDesc = "" +
 	"\baccepted\x18\x01 \x01(\x05R\baccepted\x12\x1a\n" +
 	"\brejected\x18\x02 \x01(\x05R\brejected\"4\n" +
 	"\x1bGetBootstrapSnapshotRequest\x12\x15\n" +
-	"\x06org_id\x18\x01 \x01(\tR\x05orgId\"\xcc\x03\n" +
+	"\x06org_id\x18\x01 \x01(\tR\x05orgId\"\xfe\x03\n" +
 	"\x1cGetBootstrapSnapshotResponse\x12/\n" +
 	"\x13authorization_model\x18\x01 \x01(\tR\x12authorizationModel\x12*\n" +
 	"\x06tuples\x18\x02 \x03(\v2\x12.atol.api.v1.TupleR\x06tuples\x12#\n" +
@@ -1694,7 +1712,9 @@ const file_atol_api_v1_dpagent_proto_rawDesc = "" +
 	"\x15policy_bundle_version\x18\x06 \x01(\x05R\x13policyBundleVersion\x12.\n" +
 	"\x13policy_data_version\x18\a \x01(\x05R\x11policyDataVersion\x12@\n" +
 	"\x1cauthorization_model_revision\x18\b \x01(\x03R\x1aauthorizationModelRevision\x12\x1b\n" +
-	"\ttenant_id\x18\t \x01(\tR\btenantId\"O\n" +
+	"\ttenant_id\x18\t \x01(\tR\btenantId\x120\n" +
+	"\x14policy_bundle_sha512\x18\n" +
+	" \x01(\fR\x12policyBundleSha512\"O\n" +
 	"\x05Tuple\x12\x12\n" +
 	"\x04user\x18\x01 \x01(\tR\x04user\x12\x1a\n" +
 	"\brelation\x18\x02 \x01(\tR\brelation\x12\x16\n" +
@@ -1743,10 +1763,11 @@ const file_atol_api_v1_dpagent_proto_rawDesc = "" +
 	"\x05tuple\x18\x01 \x01(\v2\x12.atol.api.v1.TupleR\x05tuple\"Z\n" +
 	"\vModelUpdate\x12/\n" +
 	"\x13authorization_model\x18\x01 \x01(\tR\x12authorizationModel\x12\x1a\n" +
-	"\brevision\x18\x02 \x01(\x03R\brevision\"S\n" +
+	"\brevision\x18\x02 \x01(\x03R\brevision\"\x85\x01\n" +
 	"\x12PolicyBundleUpdate\x12#\n" +
 	"\rpolicy_bundle\x18\x01 \x01(\fR\fpolicyBundle\x12\x18\n" +
-	"\aversion\x18\x02 \x01(\x05R\aversion\"m\n" +
+	"\aversion\x18\x02 \x01(\x05R\aversion\x120\n" +
+	"\x14policy_bundle_sha512\x18\x03 \x01(\fR\x12policyBundleSha512\"m\n" +
 	"\x10PolicyDataUpdate\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12+\n" +
 	"\x04data\x18\x02 \x01(\v2\x17.google.protobuf.StructR\x04data\x12\x18\n" +

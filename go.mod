@@ -1,6 +1,6 @@
 module atol.sh/sdk-go
 
-go 1.26.11
+go 1.27.4
 
 require (
 	connectrpc.com/connect v1.19.1
